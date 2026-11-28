@@ -253,7 +253,7 @@ html[data-theme=dark] .utility-page .button:not(.secondary) { color:var(--on-bra
 .tool-page .predictor-trust span,.tool-page .ut-trust span,.tool-page .rb-trust span { font-size:.65rem; }
 .tool-predictor main.predictor { display:grid; grid-template-columns:minmax(260px,340px) minmax(0,1fr); gap:0 30px; align-items:start; }
 .tool-predictor main.predictor > .page-hero,.tool-predictor main.predictor > .ad-slot,.tool-predictor main.predictor > .tool-guide,.tool-predictor main.predictor > .faq,.tool-predictor main.predictor > .notice { grid-column:1/-1; width:100%; }
-.tool-predictor .command-dock { grid-column:1; grid-row:3/span 4; position:sticky; top:93px; max-height:calc(100dvh - 112px); overflow:auto; scrollbar-width:thin; padding:22px; background:var(--surface); border-top:3px solid var(--brand); margin:0; }
+.tool-predictor .command-dock { grid-column:1; grid-row:3/span 4; position:static; align-self:start; top:auto; max-height:none; overflow:visible; min-width:0; padding:22px; background:var(--surface); border-top:3px solid var(--brand); margin:0; }
 .tool-predictor .command-dock .form-grid { grid-template-columns:minmax(0,1fr); gap:17px; }
 .tool-predictor .command-dock .choice-fieldset { padding:12px; margin-block:20px 12px; }
 .tool-predictor .command-dock .choice-chips { gap:6px; }

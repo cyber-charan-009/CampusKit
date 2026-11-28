@@ -380,3 +380,476 @@ html[data-theme=dark] .utility-page [data-tone=danger] { --tone:#ff9da5; }
   .utility-page .ut-gauge,.utility-page .ut-page-paper { transition:none; }
 }
 
+/* Ambient architecture: a single decorative stage shared by every CampusKit page.
+   These selectors deliberately outrank the later editorial theme without changing
+   the calculator controls, studio canvases, or printable resume document. */
+@property --ck-a-line-color { syntax:"<color>"; inherits:true; initial-value:#2436c7; }
+@property --ck-a-glow-color { syntax:"<color>"; inherits:true; initial-value:#8ea2ff; }
+body.ck-ambient-ready {
+  --ck-ambient-base:#efeae2;
+  background-color:var(--ck-ambient-base);
+  background-image:none;
+  isolation:isolate;
+}
+html[data-theme=dark] body.ck-ambient-ready { --ck-ambient-base:#08090e; }
+body.ck-ambient-ready > main,body.ck-ambient-ready > .site-footer { position:relative; z-index:1; }
+html body.ck-ambient-ready > .site-header,
+html body.ck-ambient-ready.flagship-home > .site-header { position:relative; top:auto; z-index:1; }
+/* An open navigation menu must remain above the next foreground stacking context. */
+html body.ck-ambient-ready > .site-header:has(.trust-menu[open]) { z-index:3; }
+body.ck-ambient-ready .chapter-navigation { top:0; }
+html:has(> body.ck-ambient-ready) { scroll-padding-top:24px; }
+body.ck-ambient-ready.flagship-home .story-chapter { scroll-margin-top:72px; }
+body.ck-ambient-ready .pointer-glow { display:none; }
+body.ck-ambient-ready.flagship-home .chapter-builders,
+body.ck-ambient-ready.flagship-home .chapter-documents { background:transparent; }
+body.ck-ambient-ready .panel:not(.ut-result-panel):not(.trust-prose):not(.ledger-receipt),
+body.ck-ambient-ready .tool-card,
+body.ck-ambient-ready .chapter-tool {
+  background-color:var(--surface);
+  background-color:color-mix(in srgb,var(--surface) 96%,transparent);
+  -webkit-backdrop-filter:blur(5px);
+  backdrop-filter:blur(5px);
+}
+body.ck-ambient-ready .panel.ut-result-panel { -webkit-backdrop-filter:blur(5px); backdrop-filter:blur(5px); }
+body.ck-ambient-ready .trust-prose { background:transparent; }
+
+#ck-ambient-3d {
+  --ck-a-line-color:#2436c7; --ck-a-glow-color:#8ea2ff;
+  --scroll-y:0px; --scroll-progress:0;
+  --ck-a-rx:0deg; --ck-a-ry:0deg; --ck-a-px:0px; --ck-a-py:0px; --ck-a-depth:0px;
+  --ck-a-wire:color-mix(in srgb,var(--ck-a-line-color) 48%,transparent);
+  --ck-a-facet:color-mix(in srgb,var(--ck-a-line-color) 5%,transparent);
+  --ck-a-rim:color-mix(in srgb,var(--ck-a-glow-color) 15%,transparent);
+  position:fixed; inset:0; z-index:0; pointer-events:none; overflow:hidden;
+  perspective:1100px; perspective-origin:50% 46%;
+  transform-style:preserve-3d; contain:layout style size;
+  color:var(--ck-a-line-color);
+  transition:--ck-a-line-color 1.1s ease,--ck-a-glow-color 1.1s ease;
+}
+#ck-ambient-3d *,#ck-ambient-3d *::before,#ck-ambient-3d *::after { box-sizing:border-box; pointer-events:none!important; }
+#ck-ambient-3d[data-scene=predictors] { --ck-a-line-color:#0284c7; --ck-a-glow-color:#38bdf8; }
+#ck-ambient-3d[data-scene=career] { --ck-a-line-color:#0e7a62; --ck-a-glow-color:#34d399; }
+#ck-ambient-3d[data-scene=studio] { --ck-a-line-color:#d97706; --ck-a-glow-color:#fbbf24; }
+#ck-ambient-3d[data-scene=campus] { --ck-a-line-color:#7c3aed; --ck-a-glow-color:#c084fc; }
+#ck-ambient-3d[data-scene=editorial] { --ck-a-line-color:#344d9a; --ck-a-glow-color:#0e7a62; }
+html[data-theme=dark] #ck-ambient-3d {
+  --ck-a-line-color:#8ea2ff; --ck-a-glow-color:#5eead4;
+  --ck-a-wire:color-mix(in srgb,var(--ck-a-line-color) 65%,transparent);
+  --ck-a-facet:color-mix(in srgb,var(--ck-a-line-color) 8%,transparent);
+  --ck-a-rim:color-mix(in srgb,var(--ck-a-glow-color) 20%,transparent);
+}
+html[data-theme=dark] #ck-ambient-3d[data-scene=predictors] { --ck-a-line-color:#38bdf8; --ck-a-glow-color:#a5f3fc; }
+html[data-theme=dark] #ck-ambient-3d[data-scene=career] { --ck-a-line-color:#34d399; --ck-a-glow-color:#99f6e4; }
+html[data-theme=dark] #ck-ambient-3d[data-scene=studio] { --ck-a-line-color:#fbbf24; --ck-a-glow-color:#fde68a; }
+html[data-theme=dark] #ck-ambient-3d[data-scene=campus] { --ck-a-line-color:#c084fc; --ck-a-glow-color:#f0abfc; }
+html[data-theme=dark] #ck-ambient-3d[data-scene=editorial] { --ck-a-line-color:#9fb0ff; --ck-a-glow-color:#5eead4; }
+
+/* The light is painted once; only its compositor transforms move with scrolling. */
+#ck-ambient-3d .ck-a-aurora { position:absolute; inset:0; overflow:hidden; opacity:.6; }
+#ck-ambient-3d .ck-a-orb {
+  position:absolute; width:min(70vw,920px); aspect-ratio:1; border-radius:50%;
+  background:radial-gradient(ellipse,color-mix(in srgb,var(--ck-a-glow-color) 20%,transparent),transparent 66%);
+  will-change:transform;
+}
+#ck-ambient-3d .ck-a-orb-one {
+  left:-28%; top:-33%;
+  transform:translate3d(calc(var(--ck-a-px) + var(--scroll-progress) * 12vw),calc(var(--ck-a-py) + var(--scroll-progress) * 29vh),0) scale(calc(1 + var(--scroll-progress) * .18));
+}
+#ck-ambient-3d .ck-a-orb-two {
+  width:min(77vw,1050px); right:-35%; bottom:-48%;
+  background:radial-gradient(ellipse,color-mix(in srgb,var(--ck-a-line-color) 13%,transparent),transparent 68%);
+  transform:translate3d(calc(var(--ck-a-px) * -.7 - var(--scroll-progress) * 13vw),calc(var(--ck-a-py) * -.7 - var(--scroll-progress) * 28vh),0) scale(calc(1.15 - var(--scroll-progress) * .15));
+}
+html[data-theme=dark] #ck-ambient-3d .ck-a-aurora { opacity:.85; }
+html[data-theme=dark] #ck-ambient-3d .ck-a-orb-one { background:radial-gradient(ellipse,color-mix(in srgb,var(--ck-a-glow-color) 12%,transparent),transparent 66%); }
+html[data-theme=dark] #ck-ambient-3d .ck-a-orb-two { background:radial-gradient(ellipse,color-mix(in srgb,var(--ck-a-line-color) 15%,transparent),transparent 68%); }
+
+#ck-ambient-3d .ck-a-floor,#ck-ambient-3d .ck-a-ceiling {
+  position:absolute; left:-40%; width:180%; height:140%;
+  transform-style:preserve-3d; will-change:transform; opacity:.25;
+}
+#ck-ambient-3d .ck-a-floor {
+  top:53%; transform-origin:50% 0;
+  transform:translate3d(calc(var(--ck-a-px) * .5),calc(var(--ck-a-py) * .4),calc(-130px + var(--ck-a-depth))) rotateX(calc(67deg + var(--ck-a-rx) * .2 - var(--scroll-progress) * 8deg)) rotateZ(calc(var(--ck-a-ry) * .1));
+}
+#ck-ambient-3d .ck-a-ceiling {
+  bottom:59%; transform-origin:50% 100%; opacity:.12;
+  transform:translate3d(calc(var(--ck-a-px) * -.4),calc(var(--ck-a-py) * -.3),calc(-190px - var(--ck-a-depth) * .4)) rotateX(calc(-69deg + var(--ck-a-rx) * .15 + var(--scroll-progress) * 7deg)) rotateY(calc(var(--ck-a-ry) * .15));
+}
+#ck-ambient-3d .ck-a-grid {
+  position:absolute; inset:0;
+  background-image:linear-gradient(var(--ck-a-wire) 1px,transparent 1px),linear-gradient(90deg,var(--ck-a-wire) 1px,transparent 1px);
+  background-size:76px 76px;
+  mask-image:radial-gradient(ellipse at 50% 0,#000 5%,transparent 75%);
+  -webkit-mask-image:radial-gradient(ellipse at 50% 0,#000 5%,transparent 75%);
+  transform:translate3d(0,calc(var(--scroll-progress) * -76px),0);
+}
+#ck-ambient-3d .ck-a-ceiling .ck-a-grid {
+  mask-image:radial-gradient(ellipse at 50% 100%,#000 5%,transparent 75%);
+  -webkit-mask-image:radial-gradient(ellipse at 50% 100%,#000 5%,transparent 75%);
+  transform:translate3d(0,calc(var(--scroll-progress) * 76px),0);
+}
+html[data-theme=dark] #ck-ambient-3d .ck-a-floor { opacity:.34; }
+html[data-theme=dark] #ck-ambient-3d .ck-a-ceiling { opacity:.19; }
+
+/* Sculptures live in the gutters. The central veil protects unboxed prose. */
+#ck-ambient-3d .ck-a-gutter {
+  --side:-1; position:absolute; top:16%; width:clamp(170px,17vw,270px); height:66%;
+  transform-style:preserve-3d; opacity:.52; will-change:transform;
+  transform:translate3d(calc(var(--ck-a-px) * var(--side) * .6),calc(var(--ck-a-py) * .8 - var(--scroll-progress) * 40px),0) rotateX(calc(var(--ck-a-rx) * .4)) rotateY(calc(var(--ck-a-ry) * .5));
+}
+#ck-ambient-3d .ck-a-left { left:clamp(-130px,calc((100vw - 1240px) / 2 - 215px),65px); }
+#ck-ambient-3d .ck-a-right { --side:1; right:clamp(-130px,calc((100vw - 1240px) / 2 - 215px),65px); top:24%; }
+#ck-ambient-3d .ck-a-polyhedron {
+  position:absolute; width:116px; height:116px; left:calc(50% - 58px); top:72%; transform-style:preserve-3d;
+  transform:translateZ(10px) rotateX(calc(18deg + var(--scroll-progress) * 120deg)) rotateY(calc(var(--side) * 22deg + var(--scroll-progress) * 150deg));
+}
+#ck-ambient-3d .ck-a-face {
+  display:block; position:absolute; inset:0; border:1px solid var(--ck-a-wire);
+  background:linear-gradient(145deg,var(--ck-a-facet),transparent);
+  clip-path:polygon(50% 0,100% 100%,0 100%); transform-origin:50% 100%;
+  transform:rotateY(calc(var(--i) * 90deg)) rotateX(35.3deg) translateZ(31px);
+  backface-visibility:visible;
+}
+#ck-ambient-3d .ck-a-face:nth-child(n+5) { transform:rotateY(calc(var(--i) * 90deg)) rotateZ(180deg) rotateX(35.3deg) translateZ(31px); }
+#ck-ambient-3d .ck-a-sculpture {
+  position:absolute; width:100%; aspect-ratio:1; top:8%; left:0;
+  transform-style:preserve-3d; opacity:0;
+  transform:translateZ(-65px) rotateX(20deg) rotateY(calc(var(--side) * 18deg)) scale(.65);
+  transition:opacity .75s ease,transform 1s cubic-bezier(.2,.65,.25,1);
+}
+#ck-ambient-3d[data-scene=hero] .ck-a-compass,
+#ck-ambient-3d[data-scene=editorial] .ck-a-compass,
+#ck-ambient-3d[data-scene=predictors] .ck-a-rank,
+#ck-ambient-3d[data-scene=career] .ck-a-blueprint,
+#ck-ambient-3d[data-scene=studio] .ck-a-aperture,
+#ck-ambient-3d[data-scene=campus] .ck-a-campus {
+  opacity:1;
+  transform:translateZ(calc(15px + var(--scroll-progress) * 40px)) rotateX(calc(10deg + var(--scroll-progress) * 20deg)) rotateY(calc(var(--side) * 17deg + var(--scroll-progress) * 50deg)) scale(1);
+}
+#ck-ambient-3d .ck-a-ring {
+  display:block; position:absolute; inset:12%; border:1px solid var(--ck-a-wire); border-radius:50%;
+  box-shadow:inset 0 0 18px var(--ck-a-rim),0 0 12px var(--ck-a-rim);
+  transform:rotateX(calc(42deg + var(--i) * 39deg)) rotateY(calc(var(--i) * 42deg)) rotateZ(calc(var(--scroll-progress) * 150deg));
+}
+#ck-ambient-3d .ck-a-compass::before,#ck-ambient-3d .ck-a-compass::after {
+  content:""; position:absolute; width:104%; top:50%; left:-2%; border-top:1px solid var(--ck-a-wire); transform:rotateZ(34deg);
+}
+#ck-ambient-3d .ck-a-compass::after { transform:rotateZ(-56deg); }
+#ck-ambient-3d .ck-a-prism {
+  position:absolute; width:22%; height:calc(30% + var(--i) * 15%); left:calc(3% + var(--i) * 24%); bottom:12%; transform-style:preserve-3d;
+  transform:translateZ(calc(var(--i) * 10px + var(--scroll-progress) * 22px)) rotateY(-25deg);
+}
+#ck-ambient-3d .ck-a-prism-face { position:absolute; inset:0; border:1px solid var(--ck-a-wire); background:var(--ck-a-facet); }
+#ck-ambient-3d .ck-a-prism-face:nth-child(2) { width:23px; left:100%; transform-origin:0 50%; transform:rotateY(90deg); }
+#ck-ambient-3d .ck-a-prism-face:nth-child(3) { height:23px; top:-23px; transform-origin:50% 100%; transform:rotateX(90deg); }
+#ck-ambient-3d .ck-a-sheet {
+  position:absolute; width:59%; height:84%; left:21%; top:8%; padding:20% 13% 10%;
+  border:1px solid var(--ck-a-wire); border-radius:2px;
+  background:linear-gradient(145deg,var(--ck-a-facet),color-mix(in srgb,var(--ck-ambient-base) 72%,transparent));
+  transform:translate3d(calc((var(--i) - 1) * 23px),calc((var(--i) - 1) * -14px),calc(var(--i) * 17px)) rotateZ(calc((var(--i) - 1) * (10deg + var(--scroll-progress) * 9deg)));
+  box-shadow:7px 11px 20px #1324510a;
+}
+#ck-ambient-3d .ck-a-sheet > i { display:block; width:100%; margin-bottom:20%; border-top:1px solid var(--ck-a-wire); }
+#ck-ambient-3d .ck-a-sheet > i:first-child { width:55%; border-top-width:3px; margin-bottom:35%; }
+#ck-ambient-3d .ck-a-sheet > i:last-child { width:72%; }
+#ck-ambient-3d .ck-a-aperture .ck-a-ring {
+  inset:calc(2% + var(--i) * 9%); border-width:calc(1px + var(--i) * .35px);
+  transform:translateZ(calc(var(--i) * 19px + var(--scroll-progress) * var(--i) * 7px)) rotateY(calc(-26deg + var(--scroll-progress) * 35deg)) rotateX(calc(21deg + var(--i) * 9deg));
+}
+#ck-ambient-3d .ck-a-aperture::after { content:""; position:absolute; inset:31%; border:1px solid var(--ck-a-wire); clip-path:polygon(25% 0,75% 0,100% 50%,75% 100%,25% 100%,0 50%); transform:rotateZ(calc(var(--scroll-progress) * 110deg)); }
+#ck-ambient-3d .ck-a-campus .ck-a-ring { inset:calc(5% + var(--i) * 8%); border-width:3px; transform:rotateX(calc(58deg + var(--i) * 12deg)) rotateY(calc(var(--i) * 35deg)) rotateZ(calc(var(--scroll-progress) * 155deg)); }
+#ck-ambient-3d .ck-a-coin {
+  position:absolute; width:30%; aspect-ratio:1; left:calc(13% + var(--i) * 45%); top:calc(18% + var(--i) * 39%);
+  display:grid; place-items:center; border:2px solid var(--ck-a-wire); border-radius:50%;
+  background:var(--ck-a-facet); box-shadow:4px 3px 0 color-mix(in srgb,var(--ck-a-line-color) 16%,transparent);
+  font:400 clamp(1.1rem,2.5vw,2.8rem)/1 Georgia,serif; color:var(--ck-a-wire);
+  transform:translateZ(45px) rotateY(calc(-25deg + var(--scroll-progress) * 110deg)) rotateZ(-15deg);
+}
+#ck-ambient-3d .ck-a-center-shield {
+  position:absolute; inset:0; z-index:2;
+  background:linear-gradient(90deg,transparent 0%,color-mix(in srgb,var(--ck-ambient-base) 62%,transparent) 18%,color-mix(in srgb,var(--ck-ambient-base) 88%,transparent) 35%,color-mix(in srgb,var(--ck-ambient-base) 88%,transparent) 65%,color-mix(in srgb,var(--ck-ambient-base) 62%,transparent) 82%,transparent 100%);
+}
+
+/* Coarse pointers and smaller devices keep the architecture with fewer layers. */
+#ck-ambient-3d[data-quality=lite] .ck-a-ceiling,
+#ck-ambient-3d[data-quality=lite] .ck-a-right,
+#ck-ambient-3d[data-quality=lite] .ck-a-polyhedron { display:none; }
+#ck-ambient-3d[data-quality=lite] .ck-a-orb { will-change:auto; }
+#ck-ambient-3d[data-quality=lite] .ck-a-floor { opacity:.16; }
+#ck-ambient-3d[data-quality=lite] .ck-a-ring { box-shadow:none; }
+@media(max-width:760px) {
+  #ck-ambient-3d { perspective:850px; }
+  #ck-ambient-3d .ck-a-right,#ck-ambient-3d .ck-a-ceiling,#ck-ambient-3d .ck-a-polyhedron { display:none; }
+  #ck-ambient-3d .ck-a-gutter { width:200px; top:23%; opacity:.28; }
+  #ck-ambient-3d .ck-a-left { left:-112px; }
+  #ck-ambient-3d .ck-a-floor { opacity:.14; }
+  #ck-ambient-3d .ck-a-grid { background-size:90px 90px; }
+  #ck-ambient-3d .ck-a-ring { box-shadow:none; }
+  #ck-ambient-3d .ck-a-center-shield { background:linear-gradient(90deg,color-mix(in srgb,var(--ck-ambient-base) 20%,transparent),color-mix(in srgb,var(--ck-ambient-base) 91%,transparent) 26%,color-mix(in srgb,var(--ck-ambient-base) 92%,transparent) 85%,transparent); }
+  body.ck-ambient-ready .panel,body.ck-ambient-ready .tool-card,body.ck-ambient-ready .chapter-tool { -webkit-backdrop-filter:none!important; backdrop-filter:none!important; }
+}
+#ck-ambient-3d[data-motion=reduced] { --scroll-progress:.18!important; --ck-a-rx:0deg!important; --ck-a-ry:0deg!important; --ck-a-px:0px!important; --ck-a-py:0px!important; --ck-a-depth:0px!important; transition:none; }
+#ck-ambient-3d[data-motion=reduced] *,#ck-ambient-3d[data-motion=reduced] *::before,#ck-ambient-3d[data-motion=reduced] *::after { transition:none!important; animation:none!important; will-change:auto!important; }
+@media(prefers-reduced-motion:reduce) {
+  #ck-ambient-3d { --scroll-progress:.18!important; --ck-a-rx:0deg!important; --ck-a-ry:0deg!important; --ck-a-px:0px!important; --ck-a-py:0px!important; --ck-a-depth:0px!important; transition:none; }
+  #ck-ambient-3d *,#ck-ambient-3d *::before,#ck-ambient-3d *::after { transition:none!important; animation:none!important; will-change:auto!important; }
+}
+@media print {
+  #ck-ambient-3d { display:none!important; }
+  body.ck-ambient-ready { background:#fff!important; isolation:auto; }
+  body.ck-ambient-ready > main { position:static; z-index:auto; }
+  body.ck-ambient-ready .panel,body.ck-ambient-ready .tool-card,body.ck-ambient-ready .chapter-tool { -webkit-backdrop-filter:none!important; backdrop-filter:none!important; }
+}
+
+/* Predictor containment: the complete counselling form belongs to its grid
+   area, never to the viewport. These selectors outrank the later theme rules. */
+body.tool-predictor main.predictor > form.command-dock {
+  position:static;
+  inset:auto;
+  align-self:start;
+  height:auto;
+  min-height:0;
+  max-height:none;
+  min-width:0;
+  max-width:100%;
+  overflow:visible;
+  float:none;
+  transform:none;
+}
+body.tool-predictor main.predictor { min-width:0; }
+body.tool-predictor main.predictor > * { min-width:0; max-width:100%; }
+body.tool-predictor main.predictor > :is(.tool-guide,.faq,.notice,.counseling-disclaimer,.ad-slot) {
+  grid-column:1 / -1;
+  grid-row:auto;
+  position:static;
+  width:100%;
+  max-width:100%;
+  min-width:0;
+  clear:both;
+}
+body.tool-predictor :is(.guide-intro,.guide-grid,.guide-step,.guide-note) {
+  min-width:0;
+  max-width:100%;
+  overflow:visible;
+}
+body.tool-predictor :is(.guide-intro,.guide-grid) > * { min-width:0; max-width:100%; }
+body.tool-predictor :is(.tool-guide,.faq,.notice,.counseling-disclaimer) {
+  overflow-wrap:anywhere;
+  word-break:normal;
+}
+body.tool-predictor .predictor-rank-motif {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:baseline;
+  gap:0 .08em;
+  max-width:100%;
+  font-size:clamp(2rem,4.2vw,4.6rem);
+  line-height:1.1;
+}
+body.tool-predictor .predictor-rank-motif > * { min-width:0; max-width:100%; overflow-wrap:anywhere; }
+body.tool-predictor .choice-fieldset { min-width:0; }
+@media(max-width:900px) {
+  body.tool-predictor main.predictor { display:block; }
+  body.tool-predictor main.predictor > form.command-dock { width:100%; }
+}
+
+/* Results chrome: readable headers, generous filter insets and clear highlights. */
+body.tool-predictor main.predictor > .predictor-results {
+  padding:22px 24px;
+  border:1px solid var(--line);
+  border-radius:12px;
+  background:var(--surface);
+}
+body.tool-predictor .predictor-results > .section-heading { min-width:0; }
+body.tool-predictor .college-card-title { flex:1 1 0; min-width:0; }
+body.tool-predictor .college-card-meta {
+  flex:0 1 52%;
+  min-width:0;
+  max-width:52%;
+  align-items:flex-start;
+  gap:8px;
+}
+body.tool-predictor .college-card-meta span,
+body.tool-predictor .college-card-meta .placement-peak {
+  font-size:.95rem;
+  font-weight:750;
+  padding:6px 13px;
+  line-height:1.4;
+  max-width:100%;
+  white-space:normal;
+  overflow-wrap:anywhere;
+}
+body.tool-predictor .college-card-meta .placement-peak {
+  --highlight:var(--brand);
+  order:-1;
+  flex:1 1 100%;
+  background:var(--highlight);
+  color:var(--on-brand,#fff);
+  border-color:var(--highlight);
+  box-shadow:0 3px 10px color-mix(in srgb,var(--highlight) 13%,transparent);
+  text-align:center;
+}
+body.tool-predictor .college-card-meta .stipend-peak { --highlight:var(--accent); }
+body.tool-predictor .college-card-meta .placement-peak strong { font:inherit; }
+body.tool-predictor .cutoff-projection-badge {
+  display:inline-block;
+  padding:5px 9px;
+  border:1px solid color-mix(in srgb,var(--brand) 25%,var(--line));
+  border-radius:6px;
+  background:color-mix(in srgb,var(--brand) 5%,var(--surface));
+  color:var(--brand);
+  font-size:.74rem;
+  font-weight:700;
+  line-height:1.45;
+}
+@media(max-width:700px) {
+  body.tool-predictor main.predictor > .predictor-results { padding:16px; }
+}
+@media(max-width:600px) {
+  body.tool-predictor .college-card-title { padding-right:24px; }
+  body.tool-predictor .college-card-meta { max-width:100%; width:100%; flex-basis:auto; justify-content:flex-start; text-align:left; }
+  body.tool-predictor .college-card-meta .placement-peak { flex:0 1 auto; text-align:left; }
+}
+
+/* Architectural theme polarity. Explicit light selectors outrank the legacy
+   :root palettes in atmosphere.css and theme.css, which load after this file.
+   Screen-only overrides leave printable resume pages and choice lists alone. */
+@media screen {
+  html[data-theme=light] {
+    color-scheme:light;
+    --bg:#dde3f0;
+    --surface:rgba(255,255,255,.76);
+    --surface-2:#cfd8e9;
+    --text:#0f172a;
+    --muted:#475569;
+    --line:#b8c4dc;
+    --brand:#1d4ed8;
+    --brand-dark:#1e40af;
+    --accent:#047857;
+    --on-brand:#fff;
+    --wire:#1d4ed8;
+    --rim:#1d4ed847;
+    --paper-shadow:#243e7026;
+    --shadow:0 16px 42px #243e7014;
+    --ck-cobalt:#1d4ed8;
+    --ck-emerald:#047857;
+    --ck-amber:#b45309;
+    --ck-violet:#6d28d9;
+  }
+  html[data-theme=light] body.ck-ambient-ready { --ck-ambient-base:var(--bg); }
+
+  /* Blur only the backdrop, never the text or controls. The studio's dark
+     result canvas and the resume's white paper retain their own local colors. */
+  html[data-theme=light] body.ck-ambient-ready .panel:not(.ut-result-panel):not(.trust-prose):not(.ledger-receipt),
+  html[data-theme=light] body.ck-ambient-ready:not(.tool-studio) .panel.ut-result-panel,
+  html[data-theme=light] body.ck-ambient-ready .tool-card,
+  html[data-theme=light] body.ck-ambient-ready .chapter-tool,
+  html[data-theme=light] body.tool-predictor main.predictor > .predictor-results {
+    background:var(--surface);
+    border-color:var(--line);
+    -webkit-backdrop-filter:blur(16px);
+    backdrop-filter:blur(16px);
+  }
+
+  /* Saturated architectural ink on mist: preserve scene transitions and the
+     central reading veil while making the outer geometry clearly visible. */
+  html[data-theme=light] #ck-ambient-3d {
+    --ck-a-line-color:var(--ck-cobalt);
+    --ck-a-glow-color:#4267dd;
+    --ck-a-wire:color-mix(in srgb,var(--ck-a-line-color) 82%,transparent);
+    --ck-a-facet:color-mix(in srgb,var(--ck-a-line-color) 10%,transparent);
+    --ck-a-rim:color-mix(in srgb,var(--ck-a-line-color) 18%,transparent);
+  }
+  html[data-theme=light] #ck-ambient-3d[data-scene=predictors] { --ck-a-line-color:var(--ck-cobalt); --ck-a-glow-color:#0284c7; }
+  html[data-theme=light] #ck-ambient-3d[data-scene=career] { --ck-a-line-color:var(--ck-emerald); --ck-a-glow-color:#059669; }
+  html[data-theme=light] #ck-ambient-3d[data-scene=studio] { --ck-a-line-color:var(--ck-amber); --ck-a-glow-color:#d97706; }
+  html[data-theme=light] #ck-ambient-3d[data-scene=campus] { --ck-a-line-color:var(--ck-violet); --ck-a-glow-color:#9333ea; }
+  html[data-theme=light] #ck-ambient-3d[data-scene=editorial] { --ck-a-line-color:var(--ck-cobalt); --ck-a-glow-color:var(--ck-emerald); }
+  html[data-theme=light] #ck-ambient-3d .ck-a-gutter { opacity:.85; }
+  html[data-theme=light] #ck-ambient-3d .ck-a-floor { opacity:.7; }
+  html[data-theme=light] #ck-ambient-3d .ck-a-ceiling { opacity:.55; }
+  html[data-theme=light] #ck-ambient-3d .ck-a-grid {
+    background-image:linear-gradient(var(--ck-a-wire) 1.5px,transparent 1.5px),linear-gradient(90deg,var(--ck-a-wire) 1.5px,transparent 1.5px);
+  }
+  html[data-theme=light] #ck-ambient-3d :is(.ck-a-face,.ck-a-ring,.ck-a-prism-face,.ck-a-sheet),
+  html[data-theme=light] #ck-ambient-3d .ck-a-aperture::after { border-width:1.5px; }
+  html[data-theme=light] #ck-ambient-3d .ck-a-compass::before,
+  html[data-theme=light] #ck-ambient-3d .ck-a-compass::after,
+  html[data-theme=light] #ck-ambient-3d .ck-a-sheet > i { border-top-width:1.5px; }
+  html[data-theme=light] #ck-ambient-3d .ck-a-sheet > i:first-child { border-top-width:3px; }
+  html[data-theme=light] #ck-ambient-3d .ck-a-campus .ck-a-ring { border-width:2.5px; }
+  html[data-theme=light] #ck-ambient-3d .ck-a-aurora { opacity:.85; mix-blend-mode:multiply; }
+  html[data-theme=light] #ck-ambient-3d .ck-a-orb-one {
+    background:radial-gradient(ellipse,color-mix(in srgb,var(--ck-a-glow-color) 40%,transparent),color-mix(in srgb,var(--ck-a-glow-color) 12%,transparent) 39%,transparent 70%);
+  }
+  html[data-theme=light] #ck-ambient-3d .ck-a-orb-two {
+    background:radial-gradient(ellipse,color-mix(in srgb,var(--ck-a-line-color) 32%,transparent),color-mix(in srgb,var(--ck-a-line-color) 10%,transparent) 42%,transparent 71%);
+  }
+
+  /* The same structures glow against obsidian instead of fading into it. */
+  html[data-theme=dark] #ck-ambient-3d {
+    --ck-a-wire:color-mix(in srgb,var(--ck-a-line-color) 84%,transparent);
+    --ck-a-facet:color-mix(in srgb,var(--ck-a-line-color) 11%,transparent);
+    --ck-a-rim:color-mix(in srgb,var(--ck-a-glow-color) 30%,transparent);
+  }
+  html[data-theme=dark] #ck-ambient-3d .ck-a-gutter { opacity:.78; }
+  html[data-theme=dark] #ck-ambient-3d .ck-a-floor { opacity:.44; }
+  html[data-theme=dark] #ck-ambient-3d .ck-a-ceiling { opacity:.28; }
+  html[data-theme=dark] #ck-ambient-3d .ck-a-orb-one {
+    background:radial-gradient(ellipse,color-mix(in srgb,var(--ck-a-glow-color) 23%,transparent),transparent 68%);
+  }
+  html[data-theme=dark] #ck-ambient-3d .ck-a-orb-two {
+    background:radial-gradient(ellipse,color-mix(in srgb,var(--ck-a-line-color) 26%,transparent),transparent 70%);
+  }
+
+  /* Chapter illustrations share the stronger ink and saturated category colors.
+     These variables are scoped to the artwork, not the chapter's body text. */
+  html[data-theme=light] .art-stage[data-scene=blueprint] { --wire:var(--ck-emerald); --accent:var(--ck-emerald); --rim:#0478573d; }
+  html[data-theme=light] .art-stage[data-scene=documents] { --wire:var(--ck-amber); --accent:var(--ck-amber); --rim:#b453093d; }
+  html[data-theme=light] .art-stage[data-scene=campus] { --wire:var(--ck-violet); --accent:var(--ck-violet); --rim:#6d28d93d; }
+  html[data-theme=light] :is(.hero-stage,.art-stage) .overview-orbit { opacity:.8; border-width:1.5px; }
+  html[data-theme=light] :is(.hero-stage,.art-stage) .scene-orbit { border-color:color-mix(in srgb,var(--wire) 65%,transparent); border-width:1.5px; }
+  html[data-theme=light] .art-stage :is(.matrix-plane,.rank-bars > span,.blueprint-sheet,.studio-paper,.aperture,.coin-stack > span,.ledger-slip) { border-width:1.5px; }
+  html[data-theme=light] .art-stage .matrix-plane {
+    background:repeating-linear-gradient(90deg,transparent 0 48.5px,color-mix(in srgb,var(--wire) 48%,transparent) 48.5px 50px),repeating-linear-gradient(0deg,transparent 0 38.5px,color-mix(in srgb,var(--wire) 48%,transparent) 38.5px 40px);
+  }
+
+  /* Keep the existing low-power layer reductions; avoid large live blur layers
+     on those devices without reducing the saturation of the remaining artwork. */
+  html[data-theme=light] body.ck-ambient-ready:has(> #ck-ambient-3d[data-quality=lite]) :is(.panel,.tool-card,.chapter-tool,.predictor-results) {
+    -webkit-backdrop-filter:none!important;
+    backdrop-filter:none!important;
+  }
+  html[data-theme=light] #ck-ambient-3d[data-quality=lite] .ck-a-floor { opacity:.38; }
+  html[data-theme=dark] #ck-ambient-3d[data-quality=lite] .ck-a-floor { opacity:.24; }
+}
+@media screen and (max-width:760px) {
+  html[data-theme=light] #ck-ambient-3d .ck-a-gutter { opacity:.55; }
+  html[data-theme=dark] #ck-ambient-3d .ck-a-gutter { opacity:.48; }
+  html[data-theme=light] #ck-ambient-3d .ck-a-floor { opacity:.32; }
+  html[data-theme=dark] #ck-ambient-3d .ck-a-floor { opacity:.24; }
+}
+@media print {
+  html { background:#fff!important; color-scheme:light!important; }
+}
+
+/* The transparent emblem replaces the old animated CSS diamond everywhere. */
+.brand:has(> .brand-mark) { gap:8px; }
+.brand:has(> .brand-mark)::before { content:none; display:none; }
+.brand > .brand-mark {
+  display:block;
+  width:30px;
+  height:30px;
+  min-width:30px;
+  flex:0 0 30px;
+  object-fit:contain;
+  background:none;
+  border:0;
+  border-radius:0;
+  box-shadow:none;
+  filter:none;
+  transform:none;
+}
+

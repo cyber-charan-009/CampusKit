@@ -1,27 +1,8 @@
 (() => {
-  const root = document.documentElement;
-  const saved = localStorage.getItem("campuskit-theme");
-  if (saved) root.dataset.theme = saved;
-
   const motionOk = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const finePointer = window.matchMedia("(hover: hover) and (pointer: fine)").matches;
 
   document.addEventListener("DOMContentLoaded", () => {
-    const toggle = document.querySelector("[data-theme-toggle]");
-    if (toggle) {
-      const paint = () => {
-        const dark = root.dataset.theme === "dark";
-        toggle.textContent = dark ? "Light" : "Dark";
-        toggle.setAttribute("aria-label", dark ? "Switch to light mode" : "Switch to dark mode");
-      };
-      paint();
-      toggle.addEventListener("click", () => {
-        root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark";
-        localStorage.setItem("campuskit-theme", root.dataset.theme);
-        paint();
-      });
-    }
-
     const search = document.querySelector("#tool-search");
     const cards = [...document.querySelectorAll(".tool-card")];
     const empty = document.querySelector("#tool-empty");

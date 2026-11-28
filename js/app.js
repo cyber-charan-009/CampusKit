@@ -7,6 +7,196 @@
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   const finePointer = matchMedia('(hover: hover) and (pointer: fine)');
 
+  const THEME_KEY = 'campuskit-theme';
+  const normalizeTheme = value => value === 'light' || value === 'dark' ? value : 'dark';
+  function savedTheme() {
+    try { return normalizeTheme(localStorage.getItem(THEME_KEY)); }
+    catch { return 'dark'; }
+  }
+  function applyTheme(value) {
+    const theme = normalizeTheme(value), root = document.documentElement;
+    root.dataset.theme = theme;
+    root.style.colorScheme = theme;
+    root.style.backgroundColor = theme === 'dark' ? '#08090e' : '#dde3f0';
+    const meta = $('meta[name="theme-color"]');
+    if (meta) meta.content = theme === 'dark' ? '#08090e' : '#dde3f0';
+    $$('[data-theme-toggle]').forEach(button => {
+      button.textContent = theme === 'dark' ? 'Light' : 'Dark';
+      button.setAttribute('aria-label', theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode');
+      button.setAttribute('aria-pressed', String(theme === 'dark'));
+    });
+  }
+  // Runs as soon as this shared script executes; the head bootstrap uses the
+  // same rule before stylesheets load, preventing either theme from flashing.
+  applyTheme(savedTheme());
+  function themeControls() {
+    $$('[data-theme-toggle]').forEach(button => {
+      if (button.dataset.ckThemeBound) return;
+      button.dataset.ckThemeBound = 'true';
+      button.addEventListener('click', () => {
+        const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+        applyTheme(next);
+        try { localStorage.setItem(THEME_KEY, next); } catch { /* Theme still works for this visit. */ }
+      });
+    });
+    window.addEventListener('storage', event => {
+      if (event.key === THEME_KEY || event.key === null) applyTheme(event.newValue);
+    });
+  }
+
+
+  /* One inert architectural backdrop for every CampusKit page. */
+  function ambientBackground() {
+    if ($('#ck-ambient-3d')) return;
+    const body = document.body;
+    const home = body.classList.contains('flagship-home');
+    const categories = new Set(['predictors', 'career', 'studio', 'campus', 'editorial']);
+    const path = location.pathname.toLowerCase();
+    const inferCategory = () => {
+      if (categories.has(body.dataset.category)) return body.dataset.category;
+      if (/\/(?:jee|neet|kcet)-predictor\.html$/.test(path)) return 'predictors';
+      if (/\/(?:resume-builder|cgpa-calculator)\.html$/.test(path)) return 'career';
+      if (/\/(?:image-compressor|pdf-tools)\.html$/.test(path)) return 'studio';
+      if (/\/(?:attendance|expense-splitter)\.html$/.test(path)) return 'campus';
+      return 'editorial';
+    };
+    const category = inferCategory();
+    const chapterCategories = { '01': 'predictors', '02': 'career', '03': 'studio', '04': 'campus' };
+    const chapters = home ? $$('.story-chapter[data-chapter]') : [];
+    const stage = document.createElement('div');
+    stage.id = 'ck-ambient-3d';
+    stage.setAttribute('aria-hidden', 'true');
+    stage.setAttribute('inert', '');
+    stage.dataset.scene = home ? 'hero' : category;
+    stage.dataset.category = category;
+    body.dataset.category = category;
+    const rings = count => Array.from({length:count}, (_, i) => '<i class="ck-a-ring" style="--i:' + i + '"></i>').join('');
+    const gutter = side => '<div class="ck-a-gutter ck-a-' + (side < 0 ? 'left' : 'right') + '" style="--side:' + side + '">' +
+      '<div class="ck-a-polyhedron">' + Array.from({length:8}, (_, i) => '<i class="ck-a-face" style="--i:' + i + '"></i>').join('') + '</div>' +
+      '<div class="ck-a-sculpture ck-a-compass">' + rings(3) + '</div>' +
+      '<div class="ck-a-sculpture ck-a-rank">' + Array.from({length:4}, (_, i) => '<span class="ck-a-prism" style="--i:' + i + '">' + Array.from({length:3}, (_, j) => '<i class="ck-a-prism-face" style="--face:' + j + '"></i>').join('') + '</span>').join('') + '</div>' +
+      '<div class="ck-a-sculpture ck-a-blueprint">' + Array.from({length:3}, (_, i) => '<span class="ck-a-sheet" style="--i:' + i + '"><i></i><i></i><i></i></span>').join('') + '</div>' +
+      '<div class="ck-a-sculpture ck-a-aperture">' + rings(4) + '</div>' +
+      '<div class="ck-a-sculpture ck-a-campus">' + rings(3) + '<b class="ck-a-coin" style="--i:0">₹</b><b class="ck-a-coin" style="--i:1">₹</b></div></div>';
+    stage.innerHTML = '<div class="ck-a-aurora"><i class="ck-a-orb ck-a-orb-one"></i><i class="ck-a-orb ck-a-orb-two"></i></div>' +
+      '<div class="ck-a-floor"><div class="ck-a-grid"></div></div><div class="ck-a-ceiling"><div class="ck-a-grid"></div></div>' +
+      gutter(-1) + gutter(1) + '<div class="ck-a-center-shield"></div>';
+    body.prepend(stage);
+    body.classList.add('ck-ambient-ready');
+
+    const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
+    const compact = matchMedia('(max-width: 760px)');
+    const lowPower = (navigator.deviceMemory && navigator.deviceMemory <= 4) || (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4);
+    let motion = true, lite = false, frame = 0, previousTime = 0, lastPaint = 0, dirty = true;
+    let current = { progress:0, scroll:0, x:0, y:0 };
+    const target = { progress:0, scroll:0, x:0, y:0 };
+    let metrics = { height:1, viewport:innerHeight };
+    let activeScene = stage.dataset.scene;
+    const painted = new Map();
+    function setProperty(name, value) {
+      if (painted.get(name) !== value) { stage.style.setProperty(name, value); painted.set(name, value); }
+    }
+    function paint() {
+      setProperty('--scroll-progress', current.progress.toFixed(5));
+      setProperty('--scroll-y', current.scroll.toFixed(2) + 'px');
+      setProperty('--ck-a-rx', (-current.y * (lite ? 1 : 3)).toFixed(3) + 'deg');
+      setProperty('--ck-a-ry', (current.x * (lite ? 1.5 : 5)).toFixed(3) + 'deg');
+      setProperty('--ck-a-px', (current.x * (lite ? 5 : 18)).toFixed(2) + 'px');
+      setProperty('--ck-a-py', (current.y * (lite ? 4 : 12)).toFixed(2) + 'px');
+      setProperty('--ck-a-depth', (current.progress * (lite ? 24 : 60)).toFixed(2) + 'px');
+      setProperty('--ck-a-hue', (current.progress * 9).toFixed(3) + 'deg');
+    }
+    function selectScene() {
+      if (!home) return;
+      let scene = 'hero';
+      const focus = metrics.viewport * 0.42;
+      chapters.forEach(chapter => {
+        if (!chapter.hidden && chapter.getBoundingClientRect().top <= focus) {
+          scene = chapterCategories[chapter.dataset.chapter] || 'hero';
+        }
+      });
+      if (scene !== activeScene) {
+        activeScene = scene;
+        stage.dataset.scene = scene;
+        stage.dataset.category = scene === 'hero' ? 'editorial' : scene;
+        body.dataset.category = stage.dataset.category;
+      }
+    }
+    function readScroll() {
+      dirty = false;
+      metrics.viewport = Math.max(1, innerHeight);
+      metrics.height = Math.max(1, document.documentElement.scrollHeight - metrics.viewport);
+      const y = Math.max(0, scrollY);
+      target.scroll = motion ? y : 0;
+      target.progress = motion ? clamp(y / metrics.height) : 0.35;
+      selectScene();
+    }
+    function schedule() {
+      if (!frame && !document.hidden) frame = requestAnimationFrame(animate);
+    }
+    function queue() { dirty = true; schedule(); }
+    function animate(time) {
+      frame = 0;
+      if (document.hidden) { previousTime = lastPaint = 0; return; }
+      if (dirty) readScroll();
+      // Lite mode paints at most 30 fps during a short interpolation, then sleeps.
+      if (motion && lite && lastPaint && time - lastPaint < 32) { schedule(); return; }
+      const delta = previousTime ? Math.min(64, time - previousTime) : 16;
+      previousTime = time;
+      const damping = motion ? 1 - Math.exp(-delta / 110) : 1;
+      let moving = false;
+      for (const key of ['progress', 'scroll', 'x', 'y']) {
+        const threshold = key === 'scroll' ? 0.25 : key === 'progress' ? 0.0001 : 0.001;
+        current[key] += (target[key] - current[key]) * damping;
+        if (Math.abs(target[key] - current[key]) <= threshold) current[key] = target[key];
+        else moving = true;
+      }
+      paint(); lastPaint = time;
+      if (moving || dirty) schedule();
+      else previousTime = lastPaint = 0;
+    }
+    function preferences() {
+      motion = !reducedMotion.matches && !connection?.saveData;
+      lite = Boolean(compact.matches || !finePointer.matches || lowPower || connection?.saveData);
+      stage.dataset.quality = lite ? 'lite' : 'full';
+      stage.dataset.motion = motion ? 'full' : 'reduced';
+      target.x = target.y = 0;
+      dirty = true;
+      readScroll();
+      if (!motion) current = { progress:0.35, scroll:0, x:0, y:0 };
+      paint(); schedule();
+    }
+    function resetPointer() { target.x = target.y = 0; schedule(); }
+    window.addEventListener('pointermove', event => {
+      if (!motion || lite || !finePointer.matches || event.pointerType === 'touch') return;
+      target.x = clamp(event.clientX / Math.max(1, innerWidth) * 2 - 1, -1, 1);
+      target.y = clamp(event.clientY / Math.max(1, innerHeight) * 2 - 1, -1, 1);
+      schedule();
+    }, {passive:true});
+    document.documentElement.addEventListener('pointerleave', resetPointer, {passive:true});
+    window.addEventListener('blur', resetPointer);
+    window.addEventListener('scroll', () => { if (motion || home) queue(); }, {passive:true});
+    window.addEventListener('resize', () => { preferences(); queue(); }, {passive:true});
+    reducedMotion.addEventListener('change', preferences);
+    finePointer.addEventListener('change', preferences);
+    compact.addEventListener('change', preferences);
+    connection?.addEventListener?.('change', preferences);
+    if ('IntersectionObserver' in window && chapters.length) {
+      const observer = new IntersectionObserver(queue, {rootMargin:'-12% 0px -32% 0px',threshold:[0,0.2,0.5,0.8,1]});
+      chapters.forEach(chapter => observer.observe(chapter));
+    }
+    if ('ResizeObserver' in window) new ResizeObserver(queue).observe(body);
+    // Search hides chapter sections. Re-evaluate the active palette without
+    // coupling this ambient layer to the existing search or calculator logic.
+    if (home) new MutationObserver(queue).observe(body, {attributes:true,attributeFilter:['class']});
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) { if (frame) cancelAnimationFrame(frame); frame = 0; previousTime = lastPaint = 0; }
+      else { resetPointer(); queue(); }
+    });
+    window.addEventListener('pageshow', queue);
+    preferences();
+  }
+
   function storytelling() {
     const home = document.body.classList.contains('flagship-home');
     const chapters = $$('.story-chapter[data-chapter]');
@@ -420,7 +610,7 @@
   }
 
   function ready() {
-    storytelling(); tactileOptions(); imageReductionBadge(); pdfPagePreviews(); contactDraft(); navigation();
+    themeControls(); ambientBackground(); storytelling(); tactileOptions(); imageReductionBadge(); pdfPagePreviews(); contactDraft(); navigation();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ready, { once: true });
   else ready();
