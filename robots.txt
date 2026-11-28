@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://campuskit.live/sitemap.xml
