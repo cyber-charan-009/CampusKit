@@ -1,9 +1,464 @@
-(()=>{const $=s=>document.querySelector(s),show=(e,s)=>{e.innerHTML=s;e.classList.add('show')};const bytes=n=>n<1024?`${n} B`:`${(n/1024).toFixed(1)} KB`;document.addEventListener('DOMContentLoaded',()=>{
- $('#compress-form')?.addEventListener('submit',async e=>{e.preventDefault();const file=$('#image-file').files[0];if(!file)return;const target=(+$('#target-size').value)*1024,img=new Image(),url=URL.createObjectURL(file);img.onload=()=>{let scale=Math.min(1,1800/Math.max(img.width,img.height)),canvas=document.createElement('canvas'),ctx=canvas.getContext('2d');canvas.width=img.width*scale;canvas.height=img.height*scale;ctx.drawImage(img,0,0,canvas.width,canvas.height);let q=.88;const attempt=()=>canvas.toBlob(blob=>{if(!blob)return show($('#compress-result'),'This image format could not be processed.');if(blob.size>target&&q>.25){q-=.1;attempt();return}const link=URL.createObjectURL(blob);show($('#compress-result'),`Original: <strong>${bytes(file.size)}</strong> · Compressed: <strong>${bytes(blob.size)}</strong><div class="form-grid" style="margin:14px 0"><div><p class="small">Before</p><img src="${url}" alt="Original image preview" style="max-width:100%;max-height:220px;border-radius:10px"></div><div><p class="small">After</p><img src="${link}" alt="Compressed image preview" style="max-width:100%;max-height:220px;border-radius:10px"></div></div><a class="button" href="${link}" download="campuskit-compressed.jpg">Download image</a><p class="small">Output is JPEG. Transparency in PNG files becomes white.</p>`);},'image/jpeg',q);attempt()};img.onerror=()=>show($('#compress-result'),'Could not read that image.');img.src=url});
- $('#pdf-merge')?.addEventListener('submit',async e=>{e.preventDefault();const files=[...$('#pdf-files').files],out=$('#pdf-result');if(files.length<2)return show(out,'Select at least two PDFs.');try{const {PDFDocument}=PDFLib,merged=await PDFDocument.create();for(const f of files){const pdf=await PDFDocument.load(await f.arrayBuffer());const pages=await merged.copyPages(pdf,pdf.getPageIndices());pages.forEach(p=>merged.addPage(p))}const blob=new Blob([await merged.save()],{type:'application/pdf'}),url=URL.createObjectURL(blob);show(out,`Merged ${files.length} files. <a class="button" href="${url}" download="campuskit-merged.pdf">Download merged PDF</a>`)}catch(err){show(out,`PDF error: ${err.message}`)}});
- $('#pdf-split')?.addEventListener('submit',async e=>{e.preventDefault();const file=$('#split-file').files[0],out=$('#split-result');if(!file)return show(out,'Choose a PDF first.');try{const src=await PDFLib.PDFDocument.load(await file.arrayBuffer()),parts=$('#page-ranges').value.split(',').map(x=>x.trim()).filter(Boolean);let links=[];for(let part of parts){let m=part.match(/^(\d+)(?:-(\d+))?$/);if(!m)throw Error(`Invalid range: ${part}`);let start=+m[1],end=+(m[2]||m[1]);if(start<1||end>src.getPageCount()||start>end)throw Error(`Range ${part} is outside this PDF.`);const d=await PDFLib.PDFDocument.create(),pages=await d.copyPages(src,Array.from({length:end-start+1},(_,i)=>start-1+i));pages.forEach(p=>d.addPage(p));let url=URL.createObjectURL(new Blob([await d.save()],{type:'application/pdf'}));links.push(`<a class="button secondary" href="${url}" download="pages-${part}.pdf">Download pages ${part}</a>`)}show(out,links.join(' '))}catch(err){show(out,`PDF error: ${err.message}`)}});
- const storeKey='campuskit-expenses';const read=()=>JSON.parse(localStorage.getItem(storeKey)||'[]'),save=x=>localStorage.setItem(storeKey,JSON.stringify(x));const render=()=>{const list=$('#expense-list');if(!list)return;const x=read();list.innerHTML=x.length?x.map((a,i)=>`<div class="expense-row"><span>${a.desc} · paid by ${a.payer}</span><span>₹${a.amount.toFixed(2)} <button class="button secondary" data-remove="${i}" aria-label="Remove expense">×</button></span></div>`).join(''):'<p class="small">No expenses added yet.</p>';list.querySelectorAll('[data-remove]').forEach(b=>b.onclick=()=>{const a=read();a.splice(+b.dataset.remove,1);save(a);render()})};render();$('#expense-form')?.addEventListener('submit',e=>{e.preventDefault();const amount=+$('#expense-amount').value;if(amount<=0)return;const x=read();x.push({desc:$('#expense-desc').value,payer:$('#expense-payer').value,amount});save(x);$('#expense-form').reset();render()});$('#settle')?.addEventListener('click',()=>{const names=$('#roommates').value.split(',').map(x=>x.trim()).filter(Boolean),expenses=read(),out=$('#settlement-result');if(names.length<2)return show(out,'Enter at least two roommate names, separated by commas.');let paid=Object.fromEntries(names.map(n=>[n,0]));for(const e of expenses){if(!(e.payer in paid))paid[e.payer]=0;paid[e.payer]+=e.amount}let total=Object.values(paid).reduce((a,b)=>a+b,0),bal=Object.entries(paid).map(([name,value])=>({name,b:value-total/names.length}));let debt=bal.filter(x=>x.b<-.005).map(x=>({name:x.name,v:-x.b})),credit=bal.filter(x=>x.b>.005).map(x=>({name:x.name,v:x.b})),tx=[];for(const d of debt)for(const c of credit){const n=Math.min(d.v,c.v);if(n>.005){tx.push(`${d.name} pays ${c.name} ₹${n.toFixed(2)}`);d.v-=n;c.v-=n}}const text=tx.join('\n')||'All settled — no payments needed.';show(out,`<strong>Settlement</strong><pre>${text}</pre><button class="button secondary" id="copy-settlement">Copy for WhatsApp</button>`);$('#copy-settlement').onclick=()=>navigator.clipboard?.writeText(text)})
-})})();
+/* CampusKit everyday utilities. File contents are processed locally. */
+(() => {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const esc = v => String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const uid = () => globalThis.crypto?.randomUUID?.() || Date.now().toString(36)+Math.random().toString(36).slice(2);
+  const bytes = n => n<1024?n+' B':(n/1024).toFixed(1)+' KB';
+  const urls = new Map();
+  function objectURL(key,blob) { if(urls.has(key)) URL.revokeObjectURL(urls.get(key));const url=URL.createObjectURL(blob);urls.set(key,url);return url; }
+  function clearURL(key) {if(urls.has(key)){URL.revokeObjectURL(urls.get(key));urls.delete(key);}}
+  function downloadLink(key,blob,name,label='Download PDF') { return '<a class="button" href="'+objectURL(key,blob)+'" download="'+esc(name)+'">'+esc(label)+'</a>'; }
+  function exportJSON(data,name){const a=document.createElement('a');a.href=objectURL('json-export',new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));a.download=name;a.click();}
+  function busy(button,on,label){if(on){button.dataset.original=button.textContent;button.textContent=label||'Processing…';}else if(button.dataset.original)button.textContent=button.dataset.original;button.disabled=on;button.setAttribute('aria-busy',String(on));}
+  async function copyText(text) {
+    try { if(navigator.clipboard?.writeText){await navigator.clipboard.writeText(text);return;} } catch {}
+    const area=document.createElement('textarea');area.value=text;area.style.cssText='position:fixed;left:-9999px;top:0';document.body.append(area);area.focus();area.select();
+    const ok=document.execCommand('copy');area.remove();if(!ok)throw Error('Copy is unavailable. Select the visible summary and copy it manually.');
+  }
+  window.addEventListener('pagehide',event=>{if(event.persisted)return;urls.forEach(url=>URL.revokeObjectURL(url));urls.clear();});
+  function imageTool() {
+    if(!$('compress-form'))return;
+    const presets={
+      'nta-photo':{w:413,h:531,min:10,max:200,note:'Photo starting point: 3.5 ×4.5 cm at 300 DPI (rounded to whole pixels). Confirm the current JEE / NEET bulletin: file size, framing and upload rules can differ.'},
+      signature:{w:500,h:200,min:4,max:30,note:'Common legacy signature preset, 4–30 KB. Current NTA exams may require different minimums (often 10 KB) and maximums. Use your portal’s current instructions.'},
+      'kea-photo':{w:413,h:531,min:0,max:50,note:'Conservative under-50 KB photo preset, not a universal KEA / COMEDK rule. Confirm the specified pixel dimensions and size for your exam cycle.'},
+      'kea-sign':{w:500,h:180,min:0,max:50,note:'Conservative under-50 KB signature preset. KEA and COMEDK have separate upload instructions; change the ratio if your bulletin differs.'},
+      'gate-photo':{w:413,h:531,min:20,max:300,note:'20–300 KB starting range. GATE and UPSC requirements differ; this is not their full official specification. Check the applicable year’s notice.'},
+      thumb:{w:413,h:531,min:10,max:50,note:'Thumb-impression starting preset only. Confirm which thumb, ink, physical dimensions and file size your form requires.'},
+      custom:{w:413,h:531,min:0,max:100,note:'Choose an aspect ratio, maximum size and print density. Pixel dimensions are calculated automatically; white padding preserves your full image.'}
+    };
+    let source=null,file=null,version=0,fileVersion=0,loading=false;
+    const localDate=new Date();$('stamp-date').value=localDate.getFullYear()+'-'+String(localDate.getMonth()+1).padStart(2,'0')+'-'+String(localDate.getDate()).padStart(2,'0');
+    function invalidate(){version++;$('image-download').hidden=true;$('image-after').hidden=true;$('image-after').removeAttribute('src');$('image-after-meta').textContent='Process to refresh';$('compress-result').textContent='';clearURL('image-after');}
+    const ratioPresets={passport:[3.5,4.5],square:[1,1],landscape:[4,3],wide:[16,9]};
+    function recommendation(){
+      const exam=$('image-preset').value;
+      if(exam==='custom')return {value:'original',label:'Original Ratio'};
+      if(exam==='signature')return {value:'custom',width:5,height:2,label:'5 : 2'};
+      if(exam==='kea-sign')return {value:'custom',width:25,height:9,label:'25 : 9'};
+      return {value:'passport',label:'3.5 : 4.5'};
+    }
+    function ratioFields(){
+      const custom=$('image-ratio').value==='custom',recommended=recommendation();
+      $('image-custom-ratio').hidden=!custom;
+      ['image-ratio-width','image-ratio-height'].forEach(id=>{$(id).disabled=!custom;$(id).required=custom;});
+      $('image-ratio-note').textContent=$('image-preset').value==='custom'?'Choose your image’s proportions. Output resolution is calculated automatically.':'Recommended for this preset: '+recommended.label+'. You can choose another ratio.';
+    }
+    function outputDimensions(){
+      const selected=$('image-ratio').value,exam=$('image-preset').value,p=presets[exam];
+      let width,height,label;
+      if(selected==='original'){
+        width=source.width;height=source.height;let a=width,b=height;
+        while(b){const remainder=a%b;a=b;b=remainder;}
+        label='Original Ratio ('+(width/a)+' : '+(height/a)+')';
+      }
+      else if(selected==='custom'){width=Number($('image-ratio-width').value);height=Number($('image-ratio-height').value);label=width+' : '+height;}
+      else {const pair=ratioPresets[selected];if(!pair)throw Error('Choose an aspect ratio.');[width,height]=pair;label=width+' : '+height;}
+      if(!Number.isFinite(width)||!Number.isFinite(height)||width<=0||height<=0||(selected==='custom'&&(width<0.01||height<0.01||width>10000||height>10000)))throw Error('Enter positive ratio values between 0.01 and 10,000.');
+      // Exam presets keep their existing resolution. Custom uploads use up to a
+      // 1,800 px long edge; Original Ratio keeps native resolution up to 4,000 px.
+      const longest=Math.max(width,height);
+      const edge=selected==='original'?Math.min(4000,longest):exam==='custom'?Math.min(1800,Math.max(source.width,source.height)):Math.max(p.w,p.h);
+      const scale=edge/longest,w=Math.round(width*scale),h=Math.round(height*scale);
+      if(w<32||h<32||w>4000||h>4000)throw Error('This ratio produces an image too narrow or small. Choose a less extreme ratio or a larger original (at least 32 px per side).');
+      return {w,h,label};
+    }
+    function preset(){
+      const p=presets[$('image-preset').value],recommended=recommendation();
+      $('image-ratio').value=recommended.value;
+      $('image-ratio-width').value=recommended.width||3.5;$('image-ratio-height').value=recommended.height||4.5;
+      $('image-dpi').value=300;$('target-size').value=p.max;$('target-size-value').value=p.max+' KB';$('image-preset-note').textContent=p.note;ratioFields();invalidate();
+    }
+    $('image-preset').addEventListener('change',preset);preset();
+    $('image-ratio').addEventListener('change',()=>{ratioFields();invalidate();});
+    $('target-size').addEventListener('input',()=>{$('target-size-value').value=$('target-size').value+' KB';});
+    $('image-stamp').addEventListener('change',()=>{$('image-stamp-fields').hidden=!$('image-stamp').checked;$('stamp-name').required=$('image-stamp').checked;$('stamp-date').required=$('image-stamp').checked;});
+    $('compress-form').addEventListener('input',event=>{if(event.target.id!=='image-file'){invalidate();$('compress-status').textContent='Settings changed. Compress again to update your output.';}});
+    $('image-file').addEventListener('change',async()=>{
+      invalidate();const run=++fileVersion;source?.close?.();source=null;file=$('image-file').files[0];$('image-before').hidden=true;clearURL('image-before');$('image-empty').hidden=false;$('image-before-meta').textContent='No image yet';
+      if(!file){loading=false;$('compress-status').textContent='Choose an image to start.';return;}
+      if(!['image/jpeg','image/png','image/webp'].includes(file.type)||file.size>25*1024*1024){$('compress-status').textContent='Choose a JPG, PNG or WebP image no larger than 25 MB.';file=null;loading=false;return;}
+      loading=true;let decodeURL=null;$('compress-status').textContent='Reading image…';
+      try {
+        let decoded;
+        if('createImageBitmap' in window) decoded=await createImageBitmap(file,{imageOrientation:'from-image'});
+        else {decodeURL=URL.createObjectURL(file);decoded=await new Promise((resolve,reject)=>{const img=new Image();img.onload=()=>resolve(img);img.onerror=()=>reject(Error('This image could not be decoded.'));img.src=decodeURL;});}
+        if(run!==fileVersion){decoded.close?.();return;}
+        if(!decoded.width||!decoded.height||decoded.width*decoded.height>40000000){decoded.close?.();throw Error('Please choose an image below 40 megapixels.');}
+        source=decoded;$('image-before').src=objectURL('image-before',file);$('image-before').hidden=false;$('image-empty').hidden=true;
+        $('image-before-meta').textContent=bytes(file.size)+' · '+source.width+' × '+source.height+' px';$('compress-status').textContent='Image ready. Choose your settings and compress.';
+      } catch(error){if(run===fileVersion){file=null;$('compress-status').textContent=error.message||'Unable to read this image.';}}
+      finally {if(run===fileVersion)loading=false;if(decodeURL)URL.revokeObjectURL(decodeURL);}
+    });
+    function encode(canvas,quality){return new Promise((resolve,reject)=>canvas.toBlob(blob=>blob?resolve(blob):reject(Error('JPEG encoding failed. Try a smaller image.')),'image/jpeg',quality));}
+    async function density(blob,dpi){
+      const arr=new Uint8Array(await blob.arrayBuffer());
+      // Canvas JPEGs usually contain JFIF APP0. Set physical print density without changing pixels.
+      let at=2;
+      while(at+4<arr.length&&arr[at]===255){
+        const marker=arr[at+1];if(marker===218||marker===217)break;const length=(arr[at+2]<<8)|arr[at+3];if(length<2)break;
+        if(marker===224&&length>=16&&String.fromCharCode(...arr.slice(at+4,at+9))==='JFIF\0'){
+          arr[at+11]=1;arr[at+12]=dpi>>8;arr[at+13]=dpi&255;arr[at+14]=dpi>>8;arr[at+15]=dpi&255;
+          return new Blob([arr],{type:'image/jpeg'});
+        }at+=length+2;
+      }
+      const app=new Uint8Array([255,224,0,16,74,70,73,70,0,1,1,1,dpi>>8,dpi&255,dpi>>8,dpi&255,0,0]);
+      return new Blob([arr.slice(0,2),app,arr.slice(2)],{type:'image/jpeg'});
+    }
+    $('compress-form').addEventListener('submit',async event=>{
+      event.preventDefault();if(loading||!source||!file){$('compress-status').textContent=loading?'Wait for your image to finish loading.':'Choose a supported image first.';return;}
+      let dimensions;
+      try{dimensions=outputDimensions();}catch(error){$('compress-status').textContent=error.message;return;}
+      const {w,h,label:ratioLabel}=dimensions,dpi=Number($('image-dpi').value),kb=Number($('target-size').value),stamp=$('image-stamp').checked;
+      if(!Number.isInteger(dpi)||dpi<72||dpi>600||!Number.isFinite(kb)||kb<5||kb>500){$('compress-status').textContent='Use a density of 72–600 DPI and a 5–500 KB cap.';return;}
+      if(stamp&&(!$('stamp-name').value.trim()||!$('stamp-date').value)){$('compress-status').textContent='Enter both the name and date for your stamp.';return;}
+      invalidate();const run=version,button=$('compress-submit'),presetInfo=presets[$('image-preset').value];
+      // Respect the chosen binary-KB cap and the preset's conservative decimal-kB maximum.
+      // Custom mode has no exam limit. KEA/COMEDK presets use a strict "less than" cap.
+      const presetLimit=$('image-preset').value==='custom'?Infinity:presetInfo.max*1000-($('image-preset').value.startsWith('kea-')?1:0);
+      const limit=Math.min(Math.floor(kb*1024),presetLimit);
+      busy(button,true,'Optimizing image…');$('compress-status').textContent='Finding the best JPEG quality under your size cap…';
+      try{
+        const canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;const ctx=canvas.getContext('2d');
+        if(!ctx)throw Error('Canvas is unavailable in this browser.');
+        ctx.fillStyle='#ffffff';ctx.fillRect(0,0,w,h);
+        const band=stamp?Math.max(18,Math.round(h*0.16)):0,available=h-band,scale=Math.min(w/source.width,available/source.height);
+        ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality='high';
+        ctx.drawImage(source,(w-source.width*scale)/2,(available-source.height*scale)/2,source.width*scale,source.height*scale);
+        if(stamp){
+          const date=$('stamp-date').value.split('-').reverse().join('/'),name=$('stamp-name').value.trim();let font=Math.min(w*.055,band*.32);
+          while(font>4){ctx.font='600 '+font+'px Arial';if(ctx.measureText(name).width<=w*.92)break;font--;}
+          ctx.fillStyle='#111111';ctx.textAlign='center';ctx.textBaseline='middle';ctx.font='600 '+font+'px Arial';ctx.fillText(name,w/2,available+band*.34,w*.94);
+          ctx.font=Math.max(5,font*.85)+'px Arial';ctx.fillText(date,w/2,available+band*.76,w*.94);
+        }
+        // Reserve room in case a JFIF density segment must be inserted.
+        const cap=limit-18;let low=.04,high=1,best=await encode(canvas,high);
+        if(best.size>cap){
+          const smallest=await encode(canvas,low);best=smallest;
+          if(smallest.size<=cap){for(let i=0;i<12;i++){const q=(low+high)/2,candidate=await encode(canvas,q);if(candidate.size<=cap){low=q;best=candidate;}else high=q;}}
+        }
+        best=await density(best,dpi);if(run!==version)return;
+        const within=best.size<=limit,minBytes=presetInfo.min*1024,minimum=best.size>=minBytes;
+        $('image-after').src=objectURL('image-after',best);$('image-after').hidden=false;
+        $('image-after-meta').textContent=bytes(best.size)+' · '+w+' × '+h+' px · '+ratioLabel;
+        $('image-download').href=urls.get('image-after');$('image-download').hidden=false;$('image-download').textContent=within&&minimum?'Download JPEG':'Download best attempt · check limits';
+        const reduction=100*(1-best.size/file.size),message=!within?'This image cannot meet the cap at these dimensions. Try the recommended ratio for an exam preset or a smaller original, if your portal allows it.':!minimum?'Output is below the preset’s '+presetInfo.min+' KB minimum. Increase the cap within the preset range, use a higher-resolution original, or revise the requirements.':'Size cap met. Check framing, legibility and your portal’s minimum size before uploading.';
+        $('compress-result').innerHTML='<span class="ut-badge" data-tone="'+(within&&minimum?'safe':'warn')+'">'+(within&&minimum?'Ready to review':'Check file requirements')+'</span><p>'+esc(message)+'</p><p class="small">Aspect ratio: <strong>'+esc(ratioLabel)+'</strong> · Output: <strong>'+w+' × '+h+' px</strong></p><p class="small">'+best.size.toLocaleString('en-IN')+' bytes · effective cap '+limit.toLocaleString('en-IN')+' bytes · '+(w/dpi*2.54).toFixed(2)+' × '+(h/dpi*2.54).toFixed(2)+' cm at '+dpi+' DPI · '+(reduction>=0?reduction.toFixed(1)+'% smaller':Math.abs(reduction).toFixed(1)+'% larger than original')+'.'+(presetLimit<kb*1024?' The preset maximum is enforced; choose Custom to exceed it.':'')+'</p>';
+        $('compress-status').textContent='Processing complete. Your image stayed on this device.';canvas.width=canvas.height=1;
+      }catch(error){if(run===version)$('compress-status').textContent=error.message||'The image could not be processed.';}
+      finally{busy(button,false);}
+    });
+  }
+
+  function pdfTool(){
+    if(!$('pdf-files'))return;
+    let files=[],reading=false,merging=false,source=null,pages=[],visible=60,sourceVersion=0,editVersion=0,dragId=null;
+    const limit=100*1024*1024;
+    function library(){if(!globalThis.PDFLib?.PDFDocument)throw Error('PDF library could not load. Check your connection and reload the page to enable local PDF processing.');return globalThis.PDFLib;}
+    function clearOutputs(prefix){[...urls.keys()].filter(k=>k.startsWith(prefix)).forEach(clearURL);}
+    function invalidateMerge(){$('pdf-result').innerHTML='<p class="small">Your merged file and page count will appear here.</p>';clearURL('pdf-merged');}
+    function invalidateEdit(){editVersion++;$('split-result').textContent='';$('pdf-organize-result').textContent='';clearOutputs('pdf-edit-');}
+    const tabs=[...document.querySelectorAll('[data-pdf-tab]')];
+    function tabOn(tab){tabs.forEach(b=>{const on=b===tab;b.classList.toggle('active',on);b.setAttribute('aria-selected',String(on));b.tabIndex=on?0:-1;$(b.dataset.pdfTab).hidden=!on;});}
+    tabs.forEach((tab,i)=>{tab.addEventListener('click',()=>tabOn(tab));tab.addEventListener('keydown',e=>{if(['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){e.preventDefault();const n=e.key==='Home'?0:e.key==='End'?tabs.length-1:(i+(e.key==='ArrowRight'?1:tabs.length-1))%tabs.length;tabOn(tabs[n]);tabs[n].focus();}});});
+    function renderFiles(){
+      $('pdf-file-list').innerHTML=files.length?files.map((f,i)=>'<article class="ut-list-item ut-file-row" draggable="true" data-file-id="'+f.id+'"><div><strong>'+esc(f.name)+'</strong><p class="small">'+f.doc.getPageCount()+' pages · '+bytes(f.size)+' · position '+(i+1)+'</p></div><div class="ut-row-actions"><button class="ut-icon-btn" type="button" data-move-file="'+f.id+'" data-direction="-1" '+(!i?'disabled':'')+' aria-label="Move '+esc(f.name)+' up">↑</button><button class="ut-icon-btn" type="button" data-move-file="'+f.id+'" data-direction="1" '+(i===files.length-1?'disabled':'')+' aria-label="Move '+esc(f.name)+' down">↓</button><button class="ut-icon-btn" type="button" data-delete-file="'+f.id+'" aria-label="Remove '+esc(f.name)+'">×</button></div></article>').join(''):'<p class="ut-empty">No files added. Choose two or more PDFs to merge.</p>';
+      $('pdf-merge-button').disabled=reading||merging||files.length<2;
+    }
+    async function addFiles(selected){
+      if(reading||merging){$('pdf-merge-status').textContent='Wait for the current operation before adding more files.';return;}
+      reading=true;$('pdf-clear').disabled=true;$('pdf-merge-button').disabled=true;invalidateMerge();
+      const errors=[];let added=0;
+      try{
+        const lib=library();
+        for(const file of selected){
+          if(!/\.pdf$/i.test(file.name)&&file.type!=='application/pdf'){errors.push(file.name+': not a PDF.');continue;}
+          if(files.length>=100){errors.push('Maximum 100 files per merge.');break;}
+          if(file.size+files.reduce((n,f)=>n+f.size,0)>limit){errors.push(file.name+': exceeds the 100 MB combined limit.');continue;}
+          $('pdf-merge-status').textContent='Reading '+file.name+'…';
+          try{
+            const doc=await lib.PDFDocument.load(await file.arrayBuffer());
+            if(!doc.getPageCount())throw Error('This PDF has no pages.');
+            files.push({id:uid(),name:file.name,size:file.size,doc});added++;
+          }catch{errors.push(file.name+': unreadable, unsupported or password-protected.');}
+        }
+        $('pdf-merge-status').textContent=added+' file'+(added===1?'':'s')+' added.'+(errors.length?' '+errors.join(' '):' Reorder files before merging.');
+      }catch(error){$('pdf-merge-status').textContent=error.message;}
+      finally{reading=false;$('pdf-clear').disabled=false;$('pdf-files').value='';renderFiles();}
+    }
+    $('pdf-files').addEventListener('change',e=>addFiles([...e.target.files]));
+    const zone=$('pdf-dropzone');
+    zone.addEventListener('dragover',e=>{e.preventDefault();zone.classList.add('is-dragging');});
+    zone.addEventListener('dragleave',()=>zone.classList.remove('is-dragging'));
+    zone.addEventListener('drop',e=>{e.preventDefault();zone.classList.remove('is-dragging');addFiles([...e.dataTransfer.files]);});
+    // Prevent the browser navigating away when a file misses its drop target.
+    document.addEventListener('dragover',e=>{if(e.dataTransfer?.types.includes('Files'))e.preventDefault();});
+    document.addEventListener('drop',e=>{if(e.dataTransfer?.files.length)e.preventDefault();});
+    $('pdf-file-list').addEventListener('click',e=>{
+      if(reading||merging)return;
+      const b=e.target.closest('button');if(!b)return;
+      const i=files.findIndex(f=>f.id===(b.dataset.moveFile||b.dataset.deleteFile));if(i<0)return;
+      if(b.dataset.deleteFile)files.splice(i,1);else{const n=i+Number(b.dataset.direction);if(n<0||n>=files.length)return;[files[i],files[n]]=[files[n],files[i]];}
+      invalidateMerge();renderFiles();
+    });
+    $('pdf-file-list').addEventListener('dragstart',e=>{const row=e.target.closest('[data-file-id]');if(!row||reading||merging){e.preventDefault();return;}dragId=row.dataset.fileId;e.dataTransfer.setData('text/plain',dragId);e.dataTransfer.effectAllowed='move';});
+    $('pdf-file-list').addEventListener('dragover',e=>{if(dragId){e.preventDefault();e.dataTransfer.dropEffect='move';}});
+    $('pdf-file-list').addEventListener('drop',e=>{
+      if(!dragId||reading||merging)return;e.preventDefault();const row=e.target.closest('[data-file-id]'),from=files.findIndex(f=>f.id===dragId),to=files.findIndex(f=>f.id===row?.dataset.fileId);
+      if(from>=0&&to>=0&&from!==to){const [moved]=files.splice(from,1);files.splice(to,0,moved);invalidateMerge();renderFiles();}dragId=null;
+    });
+    $('pdf-file-list').addEventListener('dragend',()=>{dragId=null;});
+    $('pdf-clear').addEventListener('click',()=>{if(reading||merging)return;files=[];invalidateMerge();renderFiles();$('pdf-merge-status').textContent='Files cleared.';});
+    $('pdf-merge-button').addEventListener('click',async()=>{
+      if(reading||merging||files.length<2)return;
+      const button=$('pdf-merge-button');merging=true;busy(button,true,'Merging locally…');$('pdf-clear').disabled=true;invalidateMerge();
+      try{
+        const result=await library().PDFDocument.create();
+        for(const f of files){const copied=await result.copyPages(f.doc,f.doc.getPageIndices());copied.forEach(p=>result.addPage(p));}
+        const blob=new Blob([await result.save()],{type:'application/pdf'});
+        $('pdf-result').innerHTML='<span class="ut-badge" data-tone="safe">Ready to download</span><h3>'+result.getPageCount()+' pages · '+bytes(blob.size)+'</h3><p>'+files.length+' PDFs combined in your chosen order.</p>'+downloadLink('pdf-merged',blob,'campuskit-merged.pdf','Download merged PDF');
+        $('pdf-result').querySelector('a[download]').click();
+        $('pdf-merge-status').textContent='Merged successfully. Your download is ready; use the link again if it did not start.';
+      }catch(error){$('pdf-merge-status').textContent=error.message||'Unable to merge these PDFs.';}
+      finally{merging=false;busy(button,false);$('pdf-clear').disabled=false;renderFiles();}
+    });
+    $('split-file').addEventListener('change',async e=>{
+      const run=++sourceVersion;source=null;pages=[];visible=60;invalidateEdit();renderPages();const file=e.target.files[0];$('pdf-source-meta').textContent='No source loaded.';
+      if(!file)return;
+      if(file.size>limit){$('pdf-edit-status').textContent='Choose a PDF no larger than 100 MB.';return;}
+      $('pdf-edit-status').textContent='Reading source PDF…';
+      try{
+        const doc=await library().PDFDocument.load(await file.arrayBuffer());if(run!==sourceVersion)return;
+        if(!doc.getPageCount())throw Error('This PDF has no pages.');
+        source={doc,name:file.name};pages=doc.getPages().map((p,i)=>({index:i,removed:false,turn:0,original:p.getRotation().angle,width:p.getWidth(),height:p.getHeight()}));
+        $('pdf-source-meta').textContent=file.name+' · '+pages.length+' pages · '+bytes(file.size);
+        $('page-ranges').value='1-'+pages.length;$('pdf-edit-status').textContent='Source ready. Choose ranges, or organize all pages.';renderPages();
+      }catch(error){if(run===sourceVersion)$('pdf-edit-status').textContent='Could not open PDF. '+(error.message||'It may be password-protected or unsupported.');}
+    });
+    function renderPages(){
+      $('pdf-page-list').innerHTML=pages.length?pages.slice(0,visible).map(p=>'<article class="ut-page-card '+(p.removed?'is-removed':'')+'"><div class="ut-page-paper" aria-hidden="true" style="--page-turn:'+((p.original+p.turn)%360)+'deg"><span>'+ (p.index+1)+'</span></div><strong>Page '+(p.index+1)+'</strong><small>'+Math.round(p.width)+' × '+Math.round(p.height)+' pt · '+((p.original+p.turn)%360)+'°</small><button type="button" class="ut-icon-btn" data-rotate-page="'+p.index+'" aria-label="Rotate page '+(p.index+1)+' clockwise">Rotate 90°</button><button type="button" class="ut-icon-btn" data-remove-page="'+p.index+'" aria-pressed="'+p.removed+'">'+(p.removed?'Restore page':'Remove page')+'</button></article>').join('')+(pages.length>visible?'<button class="button secondary" type="button" id="pdf-more-pages">Show next '+Math.min(60,pages.length-visible)+' pages</button>':''):'<p class="small">Choose a source PDF to see its pages.</p>';
+    }
+    $('pdf-page-list').addEventListener('click',e=>{
+      const b=e.target.closest('button');if(!b)return;
+      if(b.id==='pdf-more-pages'){visible+=60;renderPages();return;}
+      if(b.hasAttribute('data-rotate-page')){const p=pages[Number(b.dataset.rotatePage)];p.turn=(p.turn+90)%360;}
+      if(b.hasAttribute('data-remove-page')){const p=pages[Number(b.dataset.removePage)];p.removed=!p.removed;}
+      invalidateEdit();renderPages();
+    });
+    $('pdf-reset-pages').addEventListener('click',()=>{pages.forEach(p=>{p.turn=0;p.removed=false;});invalidateEdit();renderPages();});
+    $('page-ranges').addEventListener('input',()=>{invalidateEdit();});
+    function ranges(text){
+      if(!text.trim())throw Error('Enter at least one page or range, such as 1-3, 5.');
+      const parts=text.split(',');if(parts.length>200)throw Error('Use no more than 200 separate ranges.');
+      const seen=new Set();
+      return parts.map(part=>{
+        const m=part.trim().match(/^(\d+)\s*(?:-\s*(\d+))?$/);if(!m)throw Error('Invalid range: '+part+'. Use e.g. 1-3, 5.');
+        const first=Number(m[1]),last=Number(m[2]||m[1]);
+        if(!Number.isSafeInteger(first)||!Number.isSafeInteger(last)||first<1||last>pages.length||first>last)throw Error('Range '+part+' is outside pages 1–'+pages.length+'.');
+        const indices=[];for(let n=first-1;n<last;n++){if(!seen.has(n)&&!pages[n].removed){indices.push(n);seen.add(n);}}
+        if(!indices.length&&!Array.from({length:last-first+1},(_,i)=>first-1+i).some(i=>!pages[i].removed))throw Error('Range '+part+' contains only removed pages. Restore a page or change your range.');
+        return {label:first===last?String(first):first+'-'+last,indices};
+      }).filter(group=>group.indices.length);
+    }
+    async function outputPDF(doc,indices,snapshot){
+      const lib=library(),out=await lib.PDFDocument.create(),copied=await out.copyPages(doc,indices);
+      copied.forEach((p,i)=>{p.setRotation(lib.degrees((snapshot[indices[i]].original+snapshot[indices[i]].turn)%360));out.addPage(p);});
+      return new Blob([await out.save()],{type:'application/pdf'});
+    }
+    let processing=false;
+    async function editPDF(mode,button){
+      if(processing)return;if(!source){$('pdf-edit-status').textContent='Choose a readable source PDF first.';return;}
+      const active=source,snapshot=pages.map(p=>({...p})),run=editVersion,srcRun=sourceVersion;
+      processing=true;busy(button,true,'Preparing PDF…');$('pdf-edit-status').textContent='Processing locally…';
+      const controls=['pdf-extract','pdf-split-button','pdf-organize-download'];controls.forEach(id=>$(id).disabled=true);
+      try{
+        const groups=mode==='organize'?[{label:'organized',indices:snapshot.filter(p=>!p.removed).map(p=>p.index)}]:ranges($('page-ranges').value);
+        if(!groups[0].indices.length)throw Error('Keep at least one page.');
+        const outputs=mode==='split'?groups:[{label:mode==='organize'?'organized':'extracted',indices:groups.flatMap(g=>g.indices)}],ready=[];
+        for(const group of outputs){const blob=await outputPDF(active.doc,group.indices,snapshot);ready.push({group,blob});}
+        if(run!==editVersion||srcRun!==sourceVersion){$('pdf-edit-status').textContent='Settings changed while processing. Prepare your PDF again.';return;}
+        const container=mode==='organize'?$('pdf-organize-result'):$('split-result');
+        container.innerHTML=ready.map(({group,blob},i)=>'<div class="ut-download-row"><p>'+group.indices.length+' pages · '+bytes(blob.size)+'</p>'+downloadLink('pdf-edit-'+mode+'-'+i,blob,'campuskit-'+group.label+'.pdf',mode==='split'?'Download pages '+group.label:'Download '+group.label+' PDF')+'</div>').join('');
+        if(mode!=='split')container.querySelector('a[download]').click();
+        $('pdf-edit-status').textContent=ready.length+' PDF'+(ready.length===1?'':'s')+' ready.'+(mode==='split'?' Download each range using its button.':' Use the link again if the download did not start.');
+      }catch(error){$('pdf-edit-status').textContent=error.message||'Unable to process this PDF.';}
+      finally{processing=false;busy(button,false);controls.forEach(id=>$(id).disabled=false);}
+    }
+    $('pdf-extract').addEventListener('click',e=>editPDF('extract',e.currentTarget));
+    $('pdf-split-button').addEventListener('click',e=>editPDF('split',e.currentTarget));
+    $('pdf-organize-download').addEventListener('click',e=>editPDF('organize',e.currentTarget));
+    renderFiles();
+  }
+
+  function expenseTool(){
+    if(!$('expense-form'))return;
+    const key='campuskit-expenses-v3',backupKey='campuskit-expenses-before-demo',oldKey='campuskit-expenses';
+    let state={version:3,members:[],expenses:[]},warning='',summary='',lastRaw=null;
+    const normalize=s=>s.trim().normalize('NFKC').toLocaleLowerCase();
+    const money=cents=>new Intl.NumberFormat('en-IN',{style:'currency',currency:'INR',minimumFractionDigits:2,maximumFractionDigits:2}).format(cents/100);
+    function rupees(text){
+      const value=String(text).trim();if(!/^\d+(?:\.\d{1,2})?$/.test(value))return null;
+      const [whole,fraction='']=value.split('.'),cents=Number(whole)*100+Number(fraction.padEnd(2,'0'));
+      return Number.isSafeInteger(cents)&&cents>=0&&cents<=1000000000?cents:null;
+    }
+    function decode(raw){
+      const obj=JSON.parse(raw);if(obj?.version!==3||!Array.isArray(obj.members)||!Array.isArray(obj.expenses))throw Error('Saved ledger format is not supported.');
+      const ids=new Set(),members=[];
+      for(const m of obj.members){
+        if(!m||typeof m.id!=='string'||!m.id||typeof m.name!=='string'||!m.name.trim()||ids.has(m.id))throw Error('Saved ledger contains invalid members.');
+        ids.add(m.id);members.push({id:m.id,name:m.name.slice(0,50)});
+      }
+      const eids=new Set(),expenses=[];
+      for(const e of obj.expenses){
+        if(!e||typeof e.id!=='string'||eids.has(e.id)||typeof e.desc!=='string'||!ids.has(e.payer)||!Number.isSafeInteger(e.amount)||e.amount<=0||e.amount>1000000000)throw Error('Saved ledger contains an invalid expense.');
+        eids.add(e.id);
+        if(!e.legacy){
+          if(!Array.isArray(e.shares)||!e.shares.length)throw Error('Saved expense shares are missing.');
+          const seen=new Set();let sum=0;
+          for(const s of e.shares){if(!ids.has(s.member)||seen.has(s.member)||!Number.isSafeInteger(s.amount)||s.amount<0)throw Error('Saved expense shares are invalid.');seen.add(s.member);sum+=s.amount;}
+          if(sum!==e.amount)throw Error('Saved expense shares do not match the total.');
+        }
+        expenses.push({id:e.id,desc:e.desc.slice(0,100),payer:e.payer,amount:e.amount,legacy:!!e.legacy,shares:e.legacy?[]:e.shares.map(s=>({member:s.member,amount:s.amount}))});
+      }
+      return {version:3,members,expenses};
+    }
+    try{
+      lastRaw=localStorage.getItem(key);
+      if(lastRaw)state=decode(lastRaw);
+      else {
+        const legacyRaw=localStorage.getItem(oldKey),legacy=legacyRaw?JSON.parse(legacyRaw):[];
+        if(!Array.isArray(legacy))throw Error('Older expense data is not a list.');
+        for(const e of legacy){
+          if(!e||typeof e.payer!=='string'||!e.payer.trim()||!Number.isSafeInteger(Math.round(Number(e.amount)*100))||Math.round(Number(e.amount)*100)<=0||Number(e.amount)>10000000){warning='Some older entries could not be read. The original storage was retained; export a backup before editing.';continue;}
+          const name=e.payer.trim().slice(0,50);let member=state.members.find(m=>normalize(m.name)===normalize(name));
+          if(!member){member={id:uid(),name};state.members.push(member);}
+          state.expenses.push({id:uid(),desc:String(e.desc||'Older expense').slice(0,100),payer:member.id,amount:Math.round(Number(e.amount)*100),shares:[],legacy:true});
+        }
+        if(state.expenses.length)warning='Older expenses recovered. Add all original roommates now; their equal shares lock when you log your first new expense.';
+      }
+    }catch(error){warning=error.message+' Existing browser data has been kept. Export a recovery backup before creating a fresh ledger.';}
+    function persist(){
+      try{
+        if(lastRaw&&warning&&!localStorage.getItem(key+'-recovery'))localStorage.setItem(key+'-recovery',lastRaw);
+        localStorage.setItem(key,JSON.stringify(state));$('expense-save').textContent='Saved in this browser';
+      }catch{$('expense-save').textContent='Storage unavailable · export a backup';}
+    }
+    function equalShares(amount,ids){
+      const base=Math.floor(amount/ids.length),remainder=amount%ids.length;
+      return ids.map((member,i)=>({member,amount:base+(i<remainder?1:0)}));
+    }
+    const getShares=e=>e.legacy?equalShares(e.amount,state.members.map(m=>m.id)):e.shares;
+    function sharesForm(){
+      const mode=$('expense-mode').value,oldChecks=new Map([...$('expense-shares').querySelectorAll('[data-share-check]')].map(el=>[el.dataset.shareCheck,el.checked])),oldValues=new Map([...$('expense-shares').querySelectorAll('[data-share-amount]')].map(el=>[el.dataset.shareAmount,el.value]));
+      $('expense-share-label').textContent=mode==='equal'?'Split between':'Exact share per person (₹)';
+      $('expense-share-note').textContent=mode==='equal'?'Odd paise go to the first selected members in group order. Uncheck anyone not sharing this expense.':'Enter amounts owed, not amounts paid. Shares must add up exactly to the expense total; use 0 for non-participants.';
+      $('expense-shares').innerHTML=state.members.length?state.members.map(m=>mode==='equal'?'<label class="ut-share-choice"><input type="checkbox" data-share-check="'+esc(m.id)+'" '+(oldChecks.get(m.id)!==false?'checked':'')+'><span>'+esc(m.name)+'</span></label>':'<div class="ut-custom-share"><label for="share-'+esc(m.id)+'">'+esc(m.name)+'</label><input id="share-'+esc(m.id)+'" data-share-amount="'+esc(m.id)+'" type="number" min="0" max="10000000" step="0.01" inputmode="decimal" value="'+esc(oldValues.get(m.id)||'0.00')+'"></div>').join(''):'<p class="small">Add at least two people to start splitting.</p>';
+      $('expense-add').disabled=state.members.length<2;
+    }
+    function greedy(balances){
+      const debts=balances.filter(b=>b.value<0).map(b=>({id:b.id,value:-b.value})).sort((a,b)=>b.value-a.value),credits=balances.filter(b=>b.value>0).map(b=>({...b})).sort((a,b)=>b.value-a.value),tx=[];
+      let d=0,c=0;
+      while(d<debts.length&&c<credits.length){const amount=Math.min(debts[d].value,credits[c].value);if(amount)tx.push({from:debts[d].id,to:credits[c].id,amount});debts[d].value-=amount;credits[c].value-=amount;if(!debts[d].value)d++;if(!credits[c].value)c++;}
+      return tx;
+    }
+    function minimum(balances){
+      const active=balances.filter(b=>b.value!==0),n=active.length;
+      if(n>12)return {tx:greedy(active),exact:false};
+      if(!n)return {tx:[],exact:true};
+      // Minimum transfers = n minus the maximum number of disjoint zero-sum groups.
+      const size=1<<n,sums=new Float64Array(size),memo=new Int16Array(size).fill(-1),choice=new Int32Array(size);
+      for(let mask=1;mask<size;mask++){const bit=mask&-mask,index=31-Math.clz32(bit);sums[mask]=sums[mask^bit]+active[index].value;}
+      memo[0]=0;
+      function solve(mask){
+        if(memo[mask]>=0)return memo[mask];
+        const first=mask&-mask;let best=-1;
+        for(let sub=mask;sub;sub=(sub-1)&mask){
+          if(!(sub&first)||sums[sub]!==0)continue;
+          const count=1+solve(mask^sub);if(count>best){best=count;choice[mask]=sub;}
+        }
+        memo[mask]=best;return best;
+      }
+      let mask=size-1;solve(mask);const tx=[];
+      while(mask){const group=choice[mask];if(!group)return {tx:greedy(active),exact:false};tx.push(...greedy(active.filter((_,i)=>group&(1<<i))));mask^=group;}
+      return {tx,exact:true};
+    }
+    function render(){
+      const payer=$('expense-payer').value;
+      $('expense-payer').innerHTML=state.members.map(m=>'<option value="'+esc(m.id)+'">'+esc(m.name)+'</option>').join('');if(state.members.some(m=>m.id===payer))$('expense-payer').value=payer;
+      $('member-list').innerHTML=state.members.map(m=>'<span class="ut-member-chip">'+esc(m.name)+'<button type="button" data-remove-member="'+esc(m.id)+'" aria-label="Remove '+esc(m.name)+'">×</button></span>').join('')||'<p class="small">Add your roommates or load the demo to get started.</p>';
+      sharesForm();const names=new Map(state.members.map(m=>[m.id,m.name])),balances=new Map(state.members.map(m=>[m.id,0]));
+      let total=0;
+      for(const e of state.expenses){total+=e.amount;balances.set(e.payer,balances.get(e.payer)+e.amount);for(const s of getShares(e))balances.set(s.member,balances.get(s.member)-s.amount);}
+      const list=[...balances].map(([id,value])=>({id,value})),result=minimum(list);
+      $('expense-total').textContent=money(total);$('expense-transfer-count').textContent=String(result.tx.length);$('expense-count').textContent=state.expenses.length+' expense'+(state.expenses.length===1?'':'s');
+      $('expense-method').textContent=(result.exact?'Minimum-transaction settlement · exact for this group.':'Debt simplifier · efficient, not guaranteed minimum for more than 12 non-zero balances.')+(state.expenses.some(e=>e.legacy)?' Older equal splits currently include all group members.':'');
+      $('settlement-result').innerHTML=result.tx.length?result.tx.map(t=>'<div class="ut-transfer"><div><strong>'+esc(names.get(t.from))+'</strong><span>pays '+esc(names.get(t.to))+'</span></div><strong>'+money(t.amount)+'</strong></div>').join(''):'<p class="ut-empty">'+(state.expenses.length?'All settled. No payments needed.':'Add an expense to see your settlement plan.')+'</p>';
+      $('settlement-balances').innerHTML=state.members.length?'<h3>Net balances</h3>'+list.map(b=>'<div class="ut-balance-row"><span>'+esc(names.get(b.id))+'</span><strong data-tone="'+(b.value<0?'danger':'safe')+'">'+(b.value<0?'Owes ':b.value>0?'Receives ':'Settled ')+money(Math.abs(b.value))+'</strong></div>').join(''):'';
+      $('expense-list').innerHTML=state.expenses.length?[...state.expenses].reverse().map(e=>'<article class="ut-list-item"><div><strong>'+esc(e.desc)+'</strong><p class="small">Paid by '+esc(names.get(e.payer))+' · '+(e.legacy?'Older equal split':getShares(e).every(s=>s.amount===getShares(e)[0].amount)?'Equal shares':'Allocated shares')+'</p><details class="ut-expense-detail"><summary>Who shares this?</summary><p class="small">'+getShares(e).map(s=>esc(names.get(s.member))+': '+money(s.amount)).join(' · ')+'</p></details></div><div class="ut-expense-amount"><strong>'+money(e.amount)+'</strong><button type="button" class="ut-icon-btn" data-remove-expense="'+esc(e.id)+'" aria-label="Remove expense '+esc(e.desc)+'">Remove</button></div></article>').join(''):'<p class="ut-empty">Your shared expenses will appear here.</p>';
+      summary='🏠 CampusKit · Group settlement\n\n💰 Total shared: '+money(total)+'\n👥 '+state.members.map(m=>m.name).join(', ')+'\n\n'+(result.tx.length?result.tx.map(t=>'➡️ '+names.get(t.from)+' → '+names.get(t.to)+': '+money(t.amount)).join('\n'):'✅ All settled — no payments needed.')+'\n\n'+(result.exact?'✅ Minimum transfers: ':'🔄 Suggested transfers: ')+result.tx.length+'\nPlease confirm all expenses before paying.';
+      $('settlement-share-text').value=summary;
+    }
+    const expenseMessage=message=>{$('expense-status').textContent=message;$('expense-form-status').textContent=message;};
+    $('expense-form').addEventListener('input',()=>{$('expense-form-status').textContent='';});
+    $('member-form').addEventListener('submit',e=>{
+      e.preventDefault();const name=$('member-name').value.trim();if(!name)return;
+      if(state.members.length>=40){$('expense-status').textContent='This ledger supports up to 40 members.';return;}
+      if(state.members.some(m=>normalize(m.name)===normalize(name))){$('expense-status').textContent='That person is already in your group. Use a distinguishing name if needed.';return;}
+      state.members.push({id:uid(),name});$('member-name').value='';persist();render();$('expense-status').textContent=name+' added to the group.';
+    });
+    $('member-list').addEventListener('click',e=>{
+      const b=e.target.closest('[data-remove-member]');if(!b)return;const id=b.dataset.removeMember;
+      if(state.expenses.some(x=>x.payer===id||getShares(x).some(s=>s.member===id))){$('expense-status').textContent='This member appears in saved expenses. Remove those expenses first to preserve correct balances.';return;}
+      state.members=state.members.filter(m=>m.id!==id);persist();render();$('expense-status').textContent='Member removed.';
+    });
+    $('expense-mode').addEventListener('change',sharesForm);
+    $('expense-form').addEventListener('submit',e=>{
+      e.preventDefault();const amount=rupees($('expense-amount').value),desc=$('expense-desc').value.trim(),payer=$('expense-payer').value;
+      if(!amount||!desc||!state.members.some(m=>m.id===payer)){expenseMessage('Enter a description, a valid payer and a positive amount with no more than two decimals.');return;}
+      if(state.expenses.length>=5000){expenseMessage('This ledger has reached 5,000 expenses. Export a backup before clearing old entries.');return;}
+      let shares;
+      if($('expense-mode').value==='equal'){
+        const ids=[...$('expense-shares').querySelectorAll('[data-share-check]:checked')].map(x=>x.dataset.shareCheck);
+        if(!ids.length){expenseMessage('Select at least one person to share this expense.');return;}shares=equalShares(amount,ids);
+      }else{
+        shares=[...$('expense-shares').querySelectorAll('[data-share-amount]')].map(x=>({member:x.dataset.shareAmount,amount:rupees(x.value)}));
+        if(shares.some(s=>s.amount===null)){expenseMessage('Use non-negative custom shares with at most two decimal places.');return;}
+        const sum=shares.reduce((a,s)=>a+s.amount,0);if(sum!==amount){expenseMessage('Custom shares total '+money(sum)+'. They must equal '+money(amount)+' (difference '+money(Math.abs(sum-amount))+').');return;}
+      }
+      // Freeze older dynamically allocated shares before the first newly authored expense.
+      state.expenses=state.expenses.map(x=>x.legacy?{...x,shares:getShares(x),legacy:false}:x);
+      state.expenses.push({id:uid(),desc,payer,amount,shares,legacy:false});persist();render();
+      $('expense-desc').value='';$('expense-amount').value='';$('expense-shares').querySelectorAll('[data-share-amount]').forEach(x=>x.value='0.00');
+      expenseMessage('Expense added. Balances and settlement updated.');
+    });
+    $('expense-list').addEventListener('click',e=>{
+      const b=e.target.closest('[data-remove-expense]');if(!b)return;state.expenses=state.expenses.filter(x=>x.id!==b.dataset.removeExpense);persist();render();$('expense-status').textContent='Expense removed. Balances recalculated.';
+    });
+    $('copy-settlement').addEventListener('click',async()=>{try{await copyText(summary);$('expense-status').textContent='WhatsApp summary copied.';}catch(error){$('expense-status').textContent=error.message;$('settlement-text-details').open=true;$('settlement-share-text').focus();$('settlement-share-text').select();}});
+    $('expense-backup').addEventListener('click',()=>{
+      let original=null;try{original={current:localStorage.getItem(key),legacy:localStorage.getItem(oldKey),recovery:localStorage.getItem(key+'-recovery')};}catch{}
+      exportJSON({ledger:state,originalBrowserData:original,exportedAt:new Date().toISOString()},'campuskit-expense-ledger.json');$('expense-status').textContent='Ledger backup downloaded.';
+    });
+    const restore=document.createElement('button');restore.type='button';restore.className='button secondary';restore.textContent='Restore group before demo';restore.hidden=true;$('expense-demo').parentElement.append(restore);
+    try{restore.hidden=!localStorage.getItem(backupKey);}catch{}
+    restore.addEventListener('click',()=>{
+      try{const raw=localStorage.getItem(backupKey);if(!raw)throw Error('No previous group backup found.');const previous=decode(raw);if(!confirm('Restore your group from before the demo? Current demo changes will be replaced.'))return;state=previous;persist();render();$('expense-status').textContent='Previous group restored.';}catch(error){$('expense-status').textContent=error.message;}
+    });
+    $('expense-demo').addEventListener('click',()=>{
+      if((state.members.length||state.expenses.length)&&!confirm('Replace this group with demo data? A local backup of the current group will be saved.'))return;
+      if(state.members.length||state.expenses.length){try{localStorage.setItem(backupKey,JSON.stringify(state));restore.hidden=false;}catch{$('expense-status').textContent='Could not back up your current group. Export it first before replacing it.';return;}}
+      const a=uid(),b=uid(),c=uid(),d=uid(),ids=[a,b,c,d];
+      state={version:3,members:[{id:a,name:'Asha'},{id:b,name:'Ravi'},{id:c,name:'Noor'},{id:d,name:'Dev'}],expenses:[
+        {id:uid(),desc:'Weekly groceries',payer:a,amount:160000,shares:equalShares(160000,ids),legacy:false},
+        {id:uid(),desc:'Internet recharge',payer:b,amount:80000,shares:equalShares(80000,ids),legacy:false},
+        {id:uid(),desc:'Late-night dinner',payer:c,amount:90000,shares:[{member:a,amount:20000},{member:b,amount:25000},{member:c,amount:30000},{member:d,amount:15000}],legacy:false}
+      ]};persist();render();$('expense-status').textContent='Demo loaded: four roommates, equal groceries and internet, plus an unequal dinner split.';
+    });
+    render();$('expense-status').textContent=warning;
+  }
+  document.addEventListener('DOMContentLoaded',()=>{imageTool();pdfTool();expenseTool();});
+})();
 
 /* Resume builder: isolated from the image, PDF and expense utilities above. */
 (() => {
