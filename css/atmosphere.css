@@ -1,4 +1,4 @@
-@import url("https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Outfit:wght@300;400;500;600;700&display=swap");
+@import url("https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap");
 
 :root {
   --bg: #efeae2;
@@ -12,7 +12,8 @@
   --accent: #0e7a62;
   --shadow: 0 18px 40px #1b18140f;
   --radius: 22px;
-  --serif: "Instrument Serif", Georgia, "Times New Roman", serif;
+  --display: "Plus Jakarta Sans", sans-serif;
+  --serif: var(--display);
   --sans: Outfit, ui-sans-serif, system-ui, "Segoe UI", sans-serif;
 }
 
@@ -52,7 +53,7 @@ body *::selection {
 h1,
 .serif {
   font-family: var(--serif);
-  font-weight: 400;
+  font-weight: 600;
 }
 
 .site-header {
@@ -204,7 +205,7 @@ body.home .site-footer {
 body.home .site-header { z-index: 20; }
 
 body.home .hero {
-  min-height: calc(100svh - 74px);
+  min-height: 0;
   padding: 18px 0 28px;
   text-align: left;
   background: none;
@@ -439,7 +440,7 @@ body.home .hero-note {
 }
 
 body.home #tools {
-  padding-top: 72px;
+  padding-top: 0;
 }
 
 body.home .section-heading h2 {

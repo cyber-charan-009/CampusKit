@@ -1134,3 +1134,148 @@ body.tool-predictor .next-tier-card .next-tier-detail {
   .trust-page a.contact-instagram-action:hover { transform:none; }
 }
 
+/* Editorial typography: outrank the later theme without altering the A4
+   resume document, whose fonts and dimensions are intentionally isolated. */
+:root { --display:"Plus Jakarta Sans",sans-serif; --serif:var(--display); }
+html { font-size:17px; }
+html body { font-size:1rem; letter-spacing:normal; }
+html body :is(h1,h2,.hero-title,.display-title):not(.ck-resume-document *) {
+  font-family:var(--display);
+  font-weight:800;
+  font-optical-sizing:auto;
+  font-synthesis:none;
+  letter-spacing:-.03em;
+  line-height:1.08;
+}
+html body :is(h1,h2,.hero-title,.display-title):not(.ck-resume-document *) :is(em,i) {
+  font-weight:inherit;
+  font-style:normal;
+  letter-spacing:inherit;
+  line-height:inherit;
+}
+html body :is(.predictor-rank-motif,.stat-card > strong,.college-card-title > strong,.course-rank > strong,.float-card > strong,.promise-row strong,.ut-expense-amount > strong,.ut-transfer > strong):not(.next-tier-value):not(.ck-resume-document *) {
+  font-weight:600;
+  font-optical-sizing:auto;
+  letter-spacing:-.01em;
+}
+
+/* Legible interface metadata; decorative miniature artwork keeps its scale. */
+html body :is(.eyebrow,.edition-label,.chapter-eyebrow,.tool-kicker,.ut-kicker,.ut-step,.workspace-label,.predictor-2027-badge,.ut-save,.ut-badge,.studio-reduction-badge,.rb-kicker,.rb-page-count,.rb-word-count,.home-search > label,.card-index,.chapter-footnote > span,.predictor-trust > span,.ut-trust > span,.rb-trust > span,.stat-card > span,.choice-fieldset > legend,.course-insights,.search-field,.sort-field,.chance-badge):not(.ck-resume-document *) {
+  font-size:.82rem;
+  line-height:1.5;
+}
+html body .tool-hero-brief > :is(span,strong),
+html body .guide-intro > .tool-kicker { font-size:.82rem; line-height:1.5; }
+html body.tool-predictor .command-dock .choice-chips label,
+html body.tool-predictor .chance-filters .filter-btn,
+html body.tool-predictor .visual-option { font-size:.82rem; line-height:1.45; }
+html body :is(.workspace-label > p,.tool-hero-brief p,.rb-preview-controls .form-label,.rb-smart-fit-row,.rb-fit-row,.rb-local-note) { font-size:.82rem; }
+html body :is(.tool-kicker,.ut-kicker,.ut-step,.chapter-eyebrow,.workspace-label) { letter-spacing:.07em; }
+html body .chapter-tool :is(.card-index,.category-label) { white-space:normal; overflow-wrap:anywhere; }
+html body .stat-card > strong { overflow-wrap:anywhere; }
+html body.tool-page .small,
+html body.tool-predictor .course-rank .small,
+html body.tool-predictor .course-insights .small { font-size:.82rem; }
+
+/* Give every tool's reading sections a real inset, including the FAQ panels
+   that theme.css otherwise reduces to padding:25px 0. */
+html body.tool-page :is(.tool-guide,.faq.guide-faq) {
+  padding:24px 28px;
+  min-width:0;
+  max-width:100%;
+  box-sizing:border-box;
+}
+html body.tool-page .guide-intro { min-width:0; gap:24px 28px; }
+html body.tool-page :is(.guide-intro,.guide-grid) > * { min-width:0; }
+html body.tool-page .guide-grid { gap:24px; }
+html body.tool-page .guide-step { padding:20px 16px 8px; }
+html body.tool-page :is(.guide-note,.notice,.counseling-disclaimer) {
+  padding:20px 24px;
+  min-width:0;
+  max-width:100%;
+  overflow-wrap:anywhere;
+  box-sizing:border-box;
+}
+html body.tool-page .faq > h2 { margin:0 0 20px; }
+html body.tool-page .faq details { padding:16px 0; }
+html body.tool-page .faq summary { line-height:1.55; overflow-wrap:anywhere; }
+html body.tool-page .faq details p { line-height:1.8; }
+html body.tool-page .guide-note > p:last-child { margin-bottom:0; }
+html body .trust-callout { padding:24px; }
+@media(max-width:700px) {
+  html body.tool-page :is(.tool-guide,.faq.guide-faq) { padding:24px; }
+  html body.tool-page .guide-step { padding-inline:12px; }
+  html body.tool-page :is(.guide-note,.notice,.counseling-disclaimer) { padding:20px 24px; }
+}
+
+/* One uninterrupted wordmark: the flex gap belongs between emblem and name. */
+html body .brand > .brand-wordmark {
+  display:inline-block;
+  color:var(--text);
+  white-space:nowrap;
+  line-height:1.1;
+}
+html body .brand .brand-wordmark > .brand-kit { color:var(--brand); }
+
+/* All header controls share the same vertical center and desktop spacing. */
+html body .site-header .nav { align-items:center; gap:24px; }
+html body .site-header :is(.site-nav,.nav-links,.trust-nav,.site-links) {
+  display:flex;
+  align-items:center;
+  flex-wrap:nowrap;
+  gap:24px;
+}
+html body .site-header .trust-menu { margin:0; align-self:center; }
+html body .site-header .nav-links > a { line-height:1; }
+html body .site-header .trust-menu > summary {
+  display:inline-flex;
+  align-items:center;
+  padding:0;
+  margin:0;
+  height:auto;
+  min-height:0;
+  line-height:1;
+}
+html body .site-header .theme-toggle { align-self:center; margin:0; flex-shrink:0; }
+
+/* Compact the actual homepage selectors rather than the obsolete .hero. */
+html body.flagship-home :is(.editorial-hero,.hero) {
+  min-height:0;
+  height:auto;
+  padding-block:32px;
+  margin-block:0;
+}
+html body.flagship-home .editorial-hero { gap:32px; }
+html body.flagship-home .hero-editorial-copy { min-width:0; max-width:100%; }
+html body.flagship-home h1:not(.ck-resume-document *) {
+  font-size:clamp(2.35rem,4.15vw,4rem);
+  max-width:none;
+  margin:18px 0;
+}
+html body.flagship-home .hero-deck { margin-bottom:18px; }
+html body.flagship-home .hero-quick { margin-top:16px; }
+html body.flagship-home .hero-stage { height:clamp(330px,32vw,460px); min-height:0; }
+/* The compatibility #tools anchor inherited 72px of old section padding. */
+html body.flagship-home #tools.legacy-anchor { display:block; height:0; min-height:0; padding:0; margin:0; border:0; }
+html body.flagship-home :is(.chapter-navigation,.field-guide-nav) { margin-block:0; padding-block:0; }
+html body.flagship-home .chapter-navigation > .container { min-height:60px; }
+html body.flagship-home .search-feedback { margin-block:0; padding-block:4px 0; }
+html body.flagship-home .search-feedback p { margin:0; line-height:1.3; }
+html body.flagship-home :is(#chapter-01,#chapter-admissions) { margin-top:0; padding-top:20px; padding-bottom:40px; }
+html body.flagship-home #chapter-01 .chapter-layout { align-items:start; }
+html body.flagship-home.is-searching .story-chapter { padding-block:20px; }
+@media(max-width:900px) {
+  html body.flagship-home .editorial-hero { gap:24px; padding-block:28px 32px; }
+  html body.flagship-home .hero-stage { height:340px; max-width:540px; margin-top:8px; }
+}
+@media(max-width:700px) {
+  html body .site-header .nav,
+  html body .site-header :is(.site-nav,.nav-links,.trust-nav,.site-links) { gap:14px; }
+  html body.flagship-home h1:not(.ck-resume-document *) { font-size:clamp(2.1rem,8.8vw,3.25rem); }
+  html body.flagship-home .hero-stage { height:300px; }
+}
+@media(max-width:380px) {
+  html body .site-header .nav,
+  html body .site-header :is(.site-nav,.nav-links,.trust-nav,.site-links) { gap:9px; }
+}
+
