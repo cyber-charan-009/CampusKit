@@ -814,6 +814,8 @@ def build_neet() -> dict[str, Any]:
 
 
 def build_jee_marks() -> dict[str, Any]:
+    # The checked-in percentile bands are the source of truth, including the
+    # low-score revision. Rebuilds validate them without regenerating a curve.
     path = DATA / "jee-marks-percentile.json"
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
@@ -832,6 +834,7 @@ def build_jee_marks() -> dict[str, Any]:
                 not isinstance(pair, list)
                 or len(pair) != 2
                 or any(not isinstance(value, (int, float)) or value != value or not 0 <= value <= 100 for value in pair)
+                or pair[0] > pair[1]
                 or (previous is not None and not (pair[0] > previous[0] and pair[1] > previous[1]))
             ):
                 raise ValueError(f"Invalid or non-monotone {difficulty} percentile pair at mark {mark}.")
@@ -864,10 +867,112 @@ def build_jee_marks() -> dict[str, Any]:
         "candidatePoolScenarios": {"low": 1580000, "mid": 1615000, "high": 1650000},
         "pointsPerCurve": 301,
         "curveFormat": "Integer marks 0 to 300 with [minimumPercentile, maximumPercentile] pairs for Easy, Moderate, and Tough 2026 shift scenarios.",
+        "lowScoreCalibration": "Marks 0–45 use the supplied updated shift bands to model candidates at and below zero under negative marking. Marks 46–300 retain the existing calibrated bands. AIR is calculated from the percentile bands and candidate-pool scenarios; supplied AIR columns are not imported.",
         "categoryRankEvidence": "Public 2026 scorecard examples partially anchor EWS and OBC-NCL estimates; no official full-spectrum CRL-to-category or CRL-to-PwBD crosswalk was found. Other curves and 2027 pools are explicitly modeled planning estimates.",
         "note": "NTA reports 1,538,468 unique candidates in 2026 and explains percentile normalization, but does not publish deterministic marks-to-percentile or full CRL-to-category/PwBD conversion tables. 2027 turnout is unknown; 1,615,000 is a planning midpoint within the 1,580,000 to 1,650,000 envelope. Integer percentile arrays are tracker-informed estimates, not official NTA mappings.",
     }
     return payload
+
+
+def validate_jee_main_category_ranks() -> dict[str, Any]:
+    """Validate the local, researched Main-only bands without rewriting them."""
+    path = DATA / "jee-main-category-ranks.json"
+    model = json.loads(path.read_text(encoding="utf-8"))
+    population = 1_650_000
+    categories = ("EWS", "OBC-NCL", "SC", "ST")
+    pwd_lists = tuple(f"{category}-PwD" for category in ("OPEN", *categories))
+    knots = model.get("crlKnots")
+    bands = model.get("bands")
+    if (
+        model.get("schemaVersion") != 1
+        or model.get("referencePopulation") != population
+        or model.get("populationScenarios") != {"low": 1_580_000, "mid": 1_615_000, "high": population}
+        or not isinstance(knots, list)
+        or len(knots) != 28
+        or not all(type(knot) is int for knot in knots)
+        or knots[0] != 1
+        or knots[-1] != population
+        or any(left >= right for left, right in zip(knots, knots[1:]))
+        or not isinstance(bands, dict)
+        or set(bands) != set((*categories, *pwd_lists))
+    ):
+        raise ValueError("Invalid JEE Main category band schema or reference CRL grid.")
+
+    for name, rows in bands.items():
+        if (
+            not isinstance(rows, list)
+            or len(rows) != len(knots)
+            or any(
+                not isinstance(row, list)
+                or len(row) != 3
+                or any(type(rank) not in (int, float) for rank in row)
+                or not 1 <= row[0] <= row[1] <= row[2] <= crl
+                for crl, row in zip(knots, rows)
+            )
+        ):
+            raise ValueError(f"Invalid category rank bounds for {name}.")
+        # Verify the same derivative bounds used in the browser's cubic.
+        secants = [
+            [(right - left) / (end - start) for left, right in zip(a, b)]
+            for start, end, a, b in zip(knots, knots[1:], rows, rows[1:])
+        ]
+        smallest = [min(segment) for segment in secants]
+        slopes = [smallest[0], *(min(a, b) for a, b in zip(smallest, smallest[1:])), smallest[-1]]
+        if any(not 0 < slope < 1 for slope in slopes) or any(
+            not 0 < 3 * secant - slopes[i] - slopes[i + 1] < 1
+            for i, segment in enumerate(secants)
+            for secant in segment
+        ):
+            raise ValueError(f"Unbounded category rank slope for {name}.")
+
+    cohorts = model["officialParticipation"]
+    for year in ("2025", "2026"):
+        cohort = cohorts[year]
+        for field in ("registered", "appeared"):
+            total = cohort["total"][field]
+            if sum(row[field] for row in cohort["byCategory"].values()) != total:
+                raise ValueError(f"NTA {year} {field} category counts do not sum to the total.")
+            if not 0 < cohort["pwbd"][field] <= total:
+                raise ValueError(f"Invalid NTA {year} PwBD {field} count.")
+
+    for name in (*categories, "OPEN-PwD"):
+        endpoints = []
+        for year in ("2025", "2026"):
+            cohort = cohorts[year]
+            count = cohort["pwbd"]["appeared"] if name == "OPEN-PwD" else cohort["byCategory"][name]["appeared"]
+            endpoints.append(1 + (count - 1) * (population - 1) / (cohort["total"]["appeared"] - 1))
+        earlier, recent = endpoints
+        expected = (min(endpoints), (earlier + 2 * recent) / 3, max(endpoints))
+        if any(abs(actual - target) > 1e-5 for actual, target in zip(bands[name][-1], expected)):
+            raise ValueError(f"JEE Main category band {name} is not pinned to NTA participation.")
+    if any(sum(bands[name][-1][i] for name in categories) >= population for i in range(3)):
+        raise ValueError("JEE Main reserved-category caps exceed the reference population.")
+    if sum(bands[name + "-PwD"][-1][1] for name in categories) >= bands["OPEN-PwD"][-1][1]:
+        raise ValueError("JEE Main reserved-PwD midpoint caps exceed the common PwD pool.")
+    for name in pwd_lists[1:]:
+        if any(
+            a > b
+            for subgroup_row, common_row in zip(bands[name], bands["OPEN-PwD"])
+            for a, b in zip(subgroup_row, common_row)
+        ):
+            raise ValueError(f"PwD band {name} exceeds the common PwD pool.")
+
+    metadata = {
+        "file": "data/jee-main-category-ranks.json",
+        "audit": "reports/jee_main_category_rank_audit.md",
+        "knotCount": len(knots),
+        "populationScenarios": model["populationScenarios"],
+        "officialParticipation": cohorts,
+        "sources": model["sources"],
+        "note": (
+            "Checked-in JEE Main Paper 1 category bands. 2026 rank/percentile samples and 2025 paired "
+            "ranks inform the shape; NTA unique-appeared totals anchor the tail. NTA publishes common "
+            "PwBD counts, not subgroup ceilings; category-PwD bands are wider modeled scenarios. "
+            "The JEE marks rebuild validates this file without replacing it."
+        ),
+    }
+    diagnostics["sources"]["jeeMainCategoryRanks"] = metadata
+    return model
 
 
 def main() -> int:
@@ -902,6 +1007,7 @@ def main() -> int:
         print(f"WARNING: JoSAA ingestion failed: {exc}", file=sys.stderr)
     try:
       if "jee-marks" in selected:
+        validate_jee_main_category_ranks()
         write_json("jee-marks-percentile.json", build_jee_marks())
         outputs.append("jee-marks-percentile.json")
     except Exception as exc:
