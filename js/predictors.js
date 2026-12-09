@@ -13,96 +13,407 @@ function trendMarkup(rec){
  return `<span class="trend trend-na cutoff-projection-badge" title="${esc(source)}">${ENGINEERING_CUTOFF_LABEL}</span>`;
 }
 function stat(label,value,sub=''){return `<div class="stat-card"><span>${esc(label)}</span><strong${/^(Eligible|Matching) colleges$/i.test(label)?' data-college-count':''}>${esc(value)}</strong>${sub?`<small class="small">${esc(sub)}</small>`:''}</div>`}
-const categoryRankFactor={OPEN:1,EWS:.105,'OBC-NCL':.30,SC:.18,ST:.075,UR:1,OBC:.30};
-function categoryRank(air,category,ratios){if(n(air)==null)return null;const f=n(ratios?.[category]??categoryRankFactor[category]??1)||1;return Math.max(1,Math.round(Number(air)*f))}
-const JEE_ADVANCED_AIR_CURVE=[[0,200000],[95,22000],[125,13000],[165,6000],[210,2000],[260,500],[310,100],[360,1]];
-function estimateJeeAdvancedAir(marks,difficulty){const shifts={easy:-10,moderate:0,tough:10},score=Math.max(0,Math.min(360,marks+(shifts[difficulty]||0)));for(let i=1;i<JEE_ADVANCED_AIR_CURVE.length;i++){const [upperMarks,upperRank]=JEE_ADVANCED_AIR_CURVE[i];if(score<=upperMarks){const [lowerMarks,lowerRank]=JEE_ADVANCED_AIR_CURVE[i-1];return Math.max(1,Math.round(lowerRank+(score-lowerMarks)*(upperRank-lowerRank)/(upperMarks-lowerMarks)))}}return 1}
-function estimatedAirRange(air){return{low:Math.max(1,Math.floor(air*.85)),high:Math.ceil(air*1.15),estimate:air}}
-const NEET_2025_APPEARED=2209318;
+// BEGIN CONTINUOUS SCORE ENGINE
+// Monotone cubic Hermite interpolation (PCHIP). Samples between observations
+// are modeled, not newly observed exam results. Integer AIR can tie after rounding.
+// 2026 NTA reported 1,538,468 unique appearances. 2027 is unknown; use the
+// requested 15.8–16.5 lakh planning envelope and its 16.15 lakh midpoint.
+const MAIN_POOL_LOW=1580000, MAIN_POOL=1615000, MAIN_POOL_HIGH=1650000;
+const MAIN_POOLS={low:MAIN_POOL_LOW,mid:MAIN_POOL,high:MAIN_POOL_HIGH};
+const NEET_POOL=2350000,NEET_REFERENCE_POOL=1999895;
+function monotoneSpline(knots){
+ const p=knots.map(([x,y])=>[Number(x),Number(y)]).sort((a,b)=>a[0]-b[0]);
+ if(p.length<2||p.some((point,i)=>!point.every(Number.isFinite)||(i&&point[0]<=p[i-1][0])))throw Error('Invalid score-curve knots.');
+ const size=p.length,h=[],d=[],m=Array(size).fill(0);
+ for(let i=0;i<size-1;i++){h[i]=p[i+1][0]-p[i][0];d[i]=(p[i+1][1]-p[i][1])/h[i];}
+ for(let i=1;i<size-1;i++){
+  if(d[i-1]*d[i]>0){const w1=2*h[i]+h[i-1],w2=h[i]+2*h[i-1];m[i]=(w1+w2)/(w1/d[i-1]+w2/d[i]);}
+ }
+ function endSlope(h0,h1,d0,d1){let slope=((2*h0+h1)*d0-h0*d1)/(h0+h1);if(slope*d0<=0)return 0;if(d0*d1<0&&Math.abs(slope)>Math.abs(3*d0))return 3*d0;return slope;}
+ if(size===2)m[0]=m[1]=d[0];
+ else{m[0]=endSlope(h[0],h[1],d[0],d[1]);m[size-1]=endSlope(h[size-2],h[size-3],d[size-2],d[size-3]);}
+ return x=>{
+  if(!Number.isFinite(x)||x<p[0][0]||x>p[size-1][0])return null;
+  if(x===p[size-1][0])return p[size-1][1];
+  let lo=0,hi=size-1;while(hi-lo>1){const mid=(lo+hi)>>1;if(p[mid][0]<=x)lo=mid;else hi=mid;}
+  const t=(x-p[lo][0])/h[lo],t2=t*t,t3=t2*t;
+  return(2*t3-3*t2+1)*p[lo][1]+(t3-2*t2+t)*h[lo]*m[lo]+(-2*t3+3*t2)*p[lo+1][1]+(t3-t2)*h[lo]*m[lo+1];
+ };
+}
+function denseRankCurve(anchors,max,step=5){
+ const seed=monotoneSpline(anchors.map(([x,rank])=>[x,Math.log(rank)]));
+ const xs=new Set(anchors.map(p=>p[0]));for(let x=0;x<=max;x+=step)xs.add(x);xs.add(max);
+ const knots=[...xs].sort((a,b)=>a-b).map(x=>[x,seed(x)]);
+ const spline=monotoneSpline(knots);
+ const at=marks=>{const log=spline(marks);return log===null?null:Math.exp(log);};
+ return{knots:knots.map(([x,y])=>[x,Math.exp(y)]),at};
+}
+function mainAir(percentile,pool=MAIN_POOL){
+ if(!Number.isFinite(percentile)||percentile<0||percentile>100)return null;
+ return Math.max(1,Math.round((100-percentile)/100*pool));
+}
+function mainAirRange(low,high){
+ return {
+  minRank:mainAir(high,MAIN_POOL_LOW),
+  maxRank:mainAir(low,MAIN_POOL_HIGH),
+  avgRank:mainAir((low+high)/2,MAIN_POOL)
+ };
+}
+function validRank(value){const rank=n(value);return Number.isInteger(rank)&&rank>0?rank:null;}
+function rankLimit(exam){return exam==='main'?MAIN_POOL_HIGH:exam==='advanced'?179694:exam==='neet'?NEET_POOL:exam==='KCET'?350000:120000;}
+function rankRange(central,exam,options={},exact=false,densitySpan=0){
+ central=validRank(Math.round(n(central)));
+ if(central===null)return null;
+ const pool=rankLimit(exam);
+ if(exact)return{minRank:central,maxRank:central,avgRank:central};
+ let spread=exam==='main'?.04:exam==='advanced'?.08:exam==='neet'?.12:exam==='KCET'?.18:.22;
+ if(exam==='main'&&options.difficulty!=='moderate')spread+=.015;
+ if(exam==='advanced'&&options.difficulty!=='moderate')spread+=.02;
+ const delta=Math.ceil(Math.max(2*Math.sqrt(central),central*spread,Math.max(0,n(densitySpan)||0)*.25));
+ let minRank=Math.max(1,central-delta),maxRank=Math.min(pool,central+delta);
+ if(minRank===1)maxRank=Math.min(maxRank,Math.max(1,2*central-1));
+ if(maxRank===pool)minRank=Math.max(minRank,2*central-pool);
+ return{minRank,maxRank,avgRank:Math.round((minRank+maxRank)/2)};
+}
+function rangeText(range){return range?`${rankfmt(range.minRank)} – ${rankfmt(range.maxRank)}`:'Unavailable'}
+function rangeAverageText(range){return range?`Avg: ~${rankfmt(range.avgRank)}`:''}
+function exactRankRange(rank){return rankRange(rank,'main',{},true)}
+function categoryRankRange(airRange,category,exam){
+ if(!airRange)return null;
+ if(category==='OPEN')return airRange;
+ if(exam==='main'){
+  const ranks=[
+   estimateCategoryRank(airRange.minRank,category,MAIN_POOL_LOW),
+   estimateCategoryRank(airRange.avgRank,category,MAIN_POOL),
+   estimateCategoryRank(airRange.maxRank,category,MAIN_POOL_HIGH)
+  ];
+  if(ranks.some(rank=>rank===null))return null;
+  return{minRank:Math.min(...ranks),maxRank:Math.max(...ranks),avgRank:ranks[1]};
+ }
+ const low=categoryEstimate(airRange.minRank,category,exam),high=categoryEstimate(airRange.maxRank,category,exam);
+ if(low===null||high===null)return null;
+ const spread=exam==='main'?.12:.15;
+ const minRank=Math.max(1,Math.floor(Math.min(low,high)*(1-spread))),maxRank=Math.ceil(Math.max(low,high)*(1+spread));
+ return{minRank,maxRank,avgRank:Math.round((minRank+maxRank)/2)};
+}
+let mainModels=null;
+// Each percentile pair is sourced from the supplied integer-mark shift files.
+// Only their percentile columns are used; their candidate-rank columns are not.
+function configureMainModels(data){
+ mainModels=Object.fromEntries(['easy','moderate','tough'].map(shift=>{
+  const pairs=data[shift];
+  if(!Array.isArray(pairs)||pairs.length!==301 || pairs.some((pair,i)=>
+   !Array.isArray(pair)||pair.length!==2 || !pair.every(Number.isFinite) ||
+   pair[0]<0||pair[0]>pair[1]||pair[1]>100 ||
+   (i>0 && pair.some((p,j)=>p<=pairs[i-1][j]))))throw Error('Invalid JEE Main percentile bands for '+shift+'.');
+  const splines=[0,1].map(side=>monotoneSpline(pairs.map((pair,marks)=>[marks,pair[side]])));
+  return [shift,marks=>Number.isInteger(marks)?pairs[marks]:splines.map(evaluate=>evaluate(marks))];
+ }));
+ curveCache.clear();
+}
+const ADVANCED_ANCHORS={
+ // Official 2025 CRL score anchors, with explicitly modeled tails outside the rank list.
+ moderate:[[0,179694],[40,90000],[60,50000],[74,33859],[78,30001],[85,25001],[94,20001],[104,15001],[120,10001],[145,5001],[180,2300],[210,1100],[241,401],[249,301],[262,201],[278,101],[310,20],[332,1.25],[360,1]],
+ // 2024 (easier) and 2022 (tougher) historical scenarios, not actual future shifts.
+ easy:[[0,179694],[50,100000],[80,65000],[109,40000],[123,18001],[134,13501],[149,9001],[176,4501],[220,1800],[260,600],[300,101],[330,20],[355,1.1],[360,1]],
+ tough:[[0,179694],[35,90000],[55,40000],[65,25000],[78,15001],[92,10001],[115,5001],[145,2100],[170,1001],[192,501],[236,101],[280,15],[314,1.4],[360,1]]
+};
+const advancedModels=Object.fromEntries(Object.entries(ADVANCED_ANCHORS).map(([key,points])=>[key,denseRankCurve(points,360)]));
+// 2026 survivor-count/score anchors plus portal analysis; tails are explicit assumptions.
+// 2026 observed maximum was 715. Above it the curve is extrapolated towards AIR 1.
+const NEET_REFERENCE_ANCHORS=[[0,1999895],[50,1850000],[100,1630000],[135,1450000],[143,1400000],[150,1350000],[159,1300000],[167,1250000],[176,1200000],[185,1150000],[193,1100000],[202,1050000],[212,1000000],[222,950000],[232,900000],[242,850000],[253,800000],[264,750000],[275,700000],[287,650000],[299,600000],[312,550000],[325,500000],[340,450000],[355,400000],[371,350000],[389,300000],[410,250000],[433,200000],[460,150000],[493,100000],[500,90780],[535,50000],[560,29500],[575,20000],[590,13700],[600,10160],[615,6151],[640,2235],[650,1492],[660,883],[680,300],[691,139],[701,20],[710,5],[715,1.1],[720,1]];
+const neetModel=denseRankCurve(NEET_REFERENCE_ANCHORS.map(([marks,rank])=>[marks,1+(rank-1)*NEET_POOL/NEET_REFERENCE_POOL]),720);
+// KCET anchors reconcile conflicting portal bands onto a monotone composite curve.
+// The equal-weight formula is official; ranks between published bands are estimates.
+const KCET_COMPOSITE_ANCHORS=[[0,350000],[20,320000],[35,275000],[45,220000],[55,150000],[60,115000],[65,80000],[70,30000],[72.5,22000],[75.56,15000],[78.33,10500],[79.56,6000],[82.5,5000],[85,2500],[86.67,1000],[89.44,300],[90,250],[93,70],[95,15],[97,4],[100,1]];
+const kcetCompositeModel=denseRankCurve(KCET_COMPOSITE_ANCHORS,100,2.5);
+// Public COMEDK marks/rank bands conflict substantially; these are central
+// planning anchors, not a reconstruction of its multi-session normalization.
+const COMEDK_ANCHORS=[[0,120000],[20,115000],[40,85000],[50,60000],[60,40000],[70,30000],[80,21000],[90,13000],[100,7000],[110,3500],[120,1800],[130,1100],[140,400],[150,100],[160,35],[170,8],[180,1]];
+const comedkModel=denseRankCurve(COMEDK_ANCHORS,180);
+function scoreEstimate(exam,marks,options={}){
+ marks=n(marks);if(marks===null)return null;
+ if(exam==='main'){
+  marks=Math.max(0,Math.min(300,marks));
+  if(!Number.isInteger(marks)&&options.allowFractional!==true)return null;
+ }
+ else if(!Number.isInteger(marks)&&options.allowFractional!==true)return null;
+ const shift=options.difficulty||'moderate';
+ let continuousRank,percentile=null,composite=null;
+ if(exam==='main'){
+  const band=mainModels?.[shift]?.(marks);if(!band)return null;
+  const [low,high]=band;
+  percentile=(low+high)/2;
+  const rankRange=mainAirRange(low,high);
+  return {marks,percentile,lowPercentile:low,highPercentile:high,continuousRank:(100-percentile)/100*MAIN_POOL,rank:rankRange.avgRank,rankRange,composite:null};
+ }
+ if(exam==='advanced')continuousRank=advancedModels[shift]?.at(marks);
+ else if(exam==='neet')continuousRank=neetModel.at(marks);
+ else if(exam==='COMEDK')continuousRank=comedkModel.at(marks);
+ else if(exam==='KCET'){
+  const board=n(options.board);if(board===null||board<0||board>100||marks<0||marks>180)return null;
+  composite=(board+marks/180*100)/2;continuousRank=kcetCompositeModel.at(composite);
+ }
+ if(continuousRank===null||continuousRank===undefined||!Number.isFinite(continuousRank))return null;
+ const rank=Math.max(1,Math.round(continuousRank)),max=exam==='advanced'?360:exam==='neet'?720:180,densitySpan=Math.abs(modelRankAt(exam,Math.min(max,marks+.5),options)-modelRankAt(exam,Math.max(0,marks-.5),options));
+ return{marks,continuousRank,rank,rankRange:rankRange(rank,exam,options,false,densitySpan),percentile,composite};
+}
+const curveCache=new Map();
+function scoreCurve(exam,options={}){
+ const key=[exam,options.difficulty||'moderate',options.board??''].join('|');
+ if(!curveCache.has(key)){
+  const max=exam==='main'?300:exam==='advanced'?360:exam==='neet'?720:180;
+  const points=Array.from({length:max+1},(_,marks)=>scoreEstimate(exam,marks,options)).filter(Boolean);
+  if(curveCache.size>32)curveCache.clear();curveCache.set(key,points);
+ }
+ return curveCache.get(key);
+}
+function modelRankAt(exam,marks,options={}){
+ if(exam==='main'){
+  return scoreEstimate('main',marks,options)?.continuousRank??null;
+ }
+ if(exam==='advanced')return advancedModels[options.difficulty||'moderate']?.at(marks)??null;
+ if(exam==='neet')return neetModel.at(marks);
+ if(exam==='COMEDK')return comedkModel.at(marks);
+ if(exam==='KCET'){
+  const board=n(options.board);if(board===null||board<0||board>100||marks<0||marks>180)return null;
+  return kcetCompositeModel.at((board+marks/180*100)/2);
+ }
+ return null;
+}
+function inverseScore(evaluate,rank,min,max){
+ const value=point=>point?.rankRange?.avgRank??point?.continuousRank??null,low=value(evaluate(min)),high=value(evaluate(max));
+ if(n(rank)===null||low===null||high===null)return null;
+ if(rank>low||rank<high)return null;
+ for(let i=0;i<60;i++){const mid=(min+max)/2;if(value(evaluate(mid))>rank)min=mid;else max=mid;}
+ return(min+max)/2;
+}
+// NTA's 2026 result reports candidate counts, not a complete CRL-to-category
+// rank table. Rounded EWS/OBC density knots summarize portal-reported rank
+// snapshots; SC/ST and unobserved portions remain modeled assumptions.
+const MAIN_REFERENCE_CANDIDATES=1538468;
+const MAIN_CATEGORY_POOL_SHARES={EWS:.125,'OBC-NCL':.405,SC:.105,ST:.0355};
+const MAIN_CATEGORY_DENSITY_PROFILES={
+ EWS:[[.0001,.075],[.001,.10],[.005,.13],[.01,.138],[.05,.152],[.10,.155],[.20,.15],[.40,.137],[.70,.13]],
+ 'OBC-NCL':[[.0001,.13],[.001,.18],[.005,.23],[.01,.263],[.05,.324],[.10,.344],[.20,.36],[.40,.38],[.70,.40]],
+ SC:[[.0001,.04],[.001,.06],[.01,.08],[.05,.09],[.10,.095],[.20,.095],[.40,.09],[.70,.093]],
+ ST:[[.0001,.012],[.001,.02],[.01,.025],[.05,.04],[.10,.045],[.20,.043],[.40,.04],[.70,.038]]
+};
+const MAIN_RANK_KNOT_COUNT=41;
+function poolRankSpline(population,poolSize,category){
+ const anchors=[[1,1]];
+ for(const [fraction,density] of MAIN_CATEGORY_DENSITY_PROFILES[category]||[]){
+  const crl=population*fraction;
+  anchors.push([crl,Math.max(1,Math.min(crl,crl*density))]);
+ }
+ anchors.push([population,poolSize]);
+ const byCrl=new Map();
+ for(const [crl,rank] of anchors)byCrl.set(crl,[Math.log(crl),Math.log(rank)]);
+ const seed=monotoneSpline([...byCrl.values()]);
+ const dense=Array.from({length:MAIN_RANK_KNOT_COUNT},(_,index)=>{
+  const crl=index===MAIN_RANK_KNOT_COUNT-1?population:Math.exp(Math.log(population)*index/(MAIN_RANK_KNOT_COUNT-1));
+  return[Math.log(crl),seed(Math.log(crl))];
+ });
+ for(const [crl] of byCrl)dense.push([Math.log(crl),seed(Math.log(crl))]);
+ const denseByCrl=new Map(dense.map(([x,y])=>[x,[x,y]]));
+ return monotoneSpline([...denseByCrl.values()]);
+}
+const mainCategoryModels=Object.fromEntries(Object.entries(MAIN_CATEGORY_POOL_SHARES).map(([category,share])=>[
+ category,Object.fromEntries(Object.entries(MAIN_POOLS).map(([scenario,population])=>[
+  scenario,poolRankSpline(population,Math.round(population*share),category)
+ ]))
+]));
+const MAIN_REFERENCE_PWBD_CANDIDATES=4800;
+const MAIN_PWD_POOL_COUNTS={
+ low:{OPEN:Math.round(MAIN_REFERENCE_PWBD_CANDIDATES*MAIN_POOL_LOW/MAIN_REFERENCE_CANDIDATES),EWS:480,'OBC-NCL':1550,SC:450,ST:160},
+ mid:{OPEN:Math.round(MAIN_REFERENCE_PWBD_CANDIDATES*MAIN_POOL/MAIN_REFERENCE_CANDIDATES),EWS:520,'OBC-NCL':1650,SC:485,ST:180},
+ high:{OPEN:Math.round(MAIN_REFERENCE_PWBD_CANDIDATES*MAIN_POOL_HIGH/MAIN_REFERENCE_CANDIDATES),EWS:560,'OBC-NCL':1750,SC:520,ST:200}
+};
+function pwdPoolRankSpline(population,poolSize){
+ // Category-specific PwBD counts are not published as a full rank crosswalk;
+ // use a disclosed pool-proportional planning model, not an asserted NTA table.
+ const knots=Array.from({length:MAIN_RANK_KNOT_COUNT},(_,index)=>{
+  const crl=index===MAIN_RANK_KNOT_COUNT-1?population:Math.exp(Math.log(population)*index/(MAIN_RANK_KNOT_COUNT-1));
+  return[Math.log(crl),Math.log(Math.max(1,poolSize*crl/population))];
+ });
+ return monotoneSpline(knots);
+};
+const mainPwdModels=Object.fromEntries(Object.entries(MAIN_PWD_POOL_COUNTS).map(([scenario,pools])=>[
+ scenario,Object.fromEntries(Object.entries(pools).map(([category,poolSize])=>[
+  category,pwdPoolRankSpline(MAIN_POOLS[scenario],poolSize)
+ ]))
+]));
+function estimateCategoryRank(crl,category,population=MAIN_POOL){
+ crl=n(crl);if(crl===null)return null;if(crl<=1)return 1;
+ if(category==='OPEN')return Math.max(1,Math.round(crl));
+ const share=MAIN_CATEGORY_POOL_SHARES[category];if(!share)return null;
+ const scenario=population===MAIN_POOL_LOW?'low':population===MAIN_POOL_HIGH?'high':'mid';
+ const selectedPool=MAIN_POOLS[scenario],boundedCrl=Math.min(selectedPool,Math.max(1,crl));
+ const model=mainCategoryModels[category][scenario];
+ return Math.min(boundedCrl,Math.round(selectedPool*share),Math.max(1,Math.round(Math.exp(model(Math.log(boundedCrl))))));
+}
+function estimatePwDRank(crl,category,population=MAIN_POOL){
+ crl=n(crl);if(crl===null)return null;if(crl<=1)return 1;
+ const scenario=population===MAIN_POOL_LOW?'low':population===MAIN_POOL_HIGH?'high':'mid';
+ const model=mainPwdModels[scenario]?.[category];if(!model)return null;
+ const selectedPool=MAIN_POOLS[scenario],boundedCrl=Math.min(selectedPool,Math.max(1,crl));
+ return Math.min(MAIN_PWD_POOL_COUNTS[scenario][category],Math.max(1,Math.round(Math.exp(model(Math.log(boundedCrl))))));
+}
+function pwdRankRange(airRange,category){
+ if(!airRange)return null;
+ const ranks=[
+  estimatePwDRank(airRange.minRank,category,MAIN_POOL_LOW),
+  estimatePwDRank(airRange.avgRank,category,MAIN_POOL),
+  estimatePwDRank(airRange.maxRank,category,MAIN_POOL_HIGH)
+ ];
+ if(ranks.some(rank=>rank===null))return null;
+ return{minRank:Math.min(...ranks),maxRank:Math.max(...ranks),avgRank:ranks[1]};
+}
+// Advanced category score/rank observations: official 2025 report sections 6.9–6.13.
+const ADVANCED_CATEGORY_ANCHORS={
+ EWS:[[91,3001],[104,2001],[126,1001],[147,501],[178,201],[199,101],[360,1]],
+ 'OBC-NCL':[[100,4301],[111,3001],[124,2001],[144,1001],[169,501],[201,201],[225,101],[360,1]],
+ SC:[[79,1001],[98,501],[126,201],[148,101],[360,1]],
+ ST:[[52,1001],[66,501],[90,201],[107,101],[360,1]]
+};
+const advancedCategoryModels=Object.fromEntries(Object.entries(ADVANCED_CATEGORY_ANCHORS).map(([category,points])=>[category,monotoneSpline(points.map(([marks,rank])=>[marks,Math.log(rank)]))]));
+function categoryEstimate(air,category,exam='main'){
+ if(n(air)===null)return null;
+ if(category==='OPEN')return air;
+ if(exam==='main'){
+  return estimateCategoryRank(air,category);
+ }
+ const referenceMarks=inverseScore(m=>scoreEstimate('advanced',m,{difficulty:'moderate',allowFractional:true}),air,0,360);
+ if(referenceMarks===null)return null;
+ const log=advancedCategoryModels[category]?.(referenceMarks);
+ return log===null||log===undefined?null:Math.min(air,Math.max(1,Math.round(Math.exp(log))));
+}
+function normalizeState(value){return String(value||'').trim().toLowerCase().replace(/&/g,'and').replace(/\s+/g,' ').replace(/^orissa$/,'odisha').replace(/^pondicherry$/,'puducherry').replace(/^nct of delhi$/,'delhi');}
+function jeeQuotaMatches(record,exam,home){
+ const quota=String(record.quota||'').trim().toUpperCase(),state=normalizeState(record.collegeState||record.state||stateFor(record.college)),wanted=normalizeState(home);
+ if(exam==='advanced')return record.instituteType==='IIT'&&quota==='AI';
+ if(record.instituteType==='IIT')return false;
+ if(quota==='HS')return Boolean(wanted&&state&&wanted===state);
+ if(quota==='OS')return Boolean(wanted&&state&&wanted!==state);
+ if(quota==='AI')return true;
+ const regional={GO:'Goa',JK:'Jammu and Kashmir',LA:'Ladakh'};
+ return regional[quota]?wanted===normalizeState(regional[quota]):false;
+}
+function jeePoolMatches(pool,femaleEligible){const value=String(pool||'').toLowerCase();return value==='gender-neutral'||(femaleEligible&&value.startsWith('female'));}
+function jeeCategoryBase(value){
+ const row=String(value||'').toUpperCase();
+ return row.startsWith('OBC')?'OBC-NCL':row.startsWith('EWS')?'EWS':row.startsWith('SC')?'SC':row.startsWith('ST')?'ST':row.startsWith('OPEN')?'OPEN':null;
+}
+function jeeRowRank(record,profile){
+ const row=String(record.category||'').toUpperCase(),pwd=row.includes('PWD'),base=jeeCategoryBase(row);
+ if(!base||!['OPEN',profile.category].includes(base))return undefined;
+ if(pwd){
+  if(!profile.pwd)return undefined;
+  if(base===profile.category)return profile.pwdRange;
+  if(base==='OPEN'&&profile.category!=='OPEN')return profile.openPwdRange;
+  return undefined;
+ }
+ return base==='OPEN'?profile.airRange:profile.catRange;
+}
+// END CONTINUOUS SCORE ENGINE
 const NEET_CUTOFF_LABEL='2027 Projected Cutoff';
 const ENGINEERING_CUTOFF_LABEL='2027 Projected Cutoff';
 const RANK_MILESTONES=[1000000,500000,250000,100000,50000,25000,10000,5000,1000,500,100];
 // Visualizations reuse the calculators' models; absent source scores stay absent.
-function trajectoryInverse(points,rank){
- if(!points.length||rank>points[0].rank||rank<points[points.length-1].rank)return null;
- if(rank===points[0].rank)return points[0].marks;
- for(let i=1;i<points.length;i++){
-  const a=points[i-1],b=points[i];
-  if(rank>=b.rank&&rank<=a.rank)return a.marks+(a.rank===b.rank?0:(a.rank-rank)/(a.rank-b.rank))*(b.marks-a.marks);
- }
- return null;
-}
 function trajectoryTier(model){
  const rank=n(model.tierRank??model.rank),basis=model.tierRankLabel||model.rankLabel||'AIR';
  if(rank===null)return{value:'Enter a valid input',detail:model.inputNote||'Your next milestone will appear here.'};
  const milestone=RANK_MILESTONES.find(value=>rank>value);
- if(!milestone)return{value:'Top 100 reached',detail:`Already within Top 100 ${basis}. Every further rank still counts.`};
- const goal=`Top ${rankfmt(milestone)} ${basis}`;
- if(model.rankOnly)return{value:`${rankfmt(rank-milestone)} places`,detail:`to ${goal}. A marks jump needs a supported score curve.`};
- const target=model.points.find(point=>point.rank<=milestone);
- if(!target)return{value:'Beyond this curve',detail:`${goal} is not reached within this model${model.board!==undefined?` at ${model.board}% board PCM`:''}.`};
+ if(!milestone)return{value:'Top 100 reached',detail:'Already within Top 100 '+basis+'. Rounded ranks can tie near the top.'};
+ const goal='Top '+rankfmt(milestone)+' '+basis;
+ if(model.rankOnly)return{value:rankfmt(rank-milestone)+' places',detail:'to '+goal+'. A marks jump needs a comparable score model.'};
  if(model.inputKind==='percentile'){
-  const needed=100-milestone/1500000*100;
-  const jump=Math.max(0,Math.ceil((needed-model.percentile)*10000)/10000);
-  return{value:`+${jump.toFixed(4)} pp`,detail:`to ${goal} · about ${needed.toFixed(4)} percentile; model estimate.`};
+  let needed=Math.ceil((100-(milestone+.5-1e-9)/MAIN_POOL*100)*10000)/10000;
+  while(mainAir(needed)>milestone)needed=Number((needed+.0001).toFixed(4));
+  const jump=Math.max(0,Math.ceil((needed-model.percentile-1e-10)*10000)/10000);
+  return{value:'+'+jump.toFixed(4)+' pp',detail:'to '+goal+' · '+needed.toFixed(4)+' percentile in the same model.'};
  }
- const from=model.marks??trajectoryInverse(model.points,rank);
- if(from===null)return{value:`${rankfmt(rank-milestone)} places`,detail:`to ${goal}. Entered rank is outside the supported score curve.`};
- const jump=Math.max(0,Math.ceil(target.marks-from));
- return{value:`${model.marks===null?'~':''}+${jump} marks`,detail:`to ${goal} · ${target.marks}/${model.max} model marks${model.marks===null?' (equivalent score, not an observed mark)':''}.`};
+ const target=model.points.find(point=>(point.rankRange?.avgRank??point.rank)<=milestone);
+ if(!target)return{value:'Beyond this curve',detail:goal+' is not reached within this model'+(model.board!==undefined?' at '+model.board+'% board PCM':'')+'.'};
+ const from=model.marks??inverseScore(model.evaluate,rank,model.min,model.max);
+ if(from===null)return{value:rankfmt(rank-milestone)+' places',detail:'to '+goal+'. Entered rank is outside the supported model range.'};
+ const jump=Math.max(0,Math.ceil((target.marks-from-1e-10)*100)/100);
+ return{value:(model.marks===null?'~':'')+'+'+jump+' marks',detail:'to '+goal+' · target '+target.marks+'/'+model.max+' (first whole-mark target in this model).'};
 }
 function setupRankTrajectory(prefix,form,getModel){
  const panel=$(`#${prefix}-trajectory`),stats=$(`#${prefix}-stats`);if(!panel||!stats)return;
  let model=null,frame=0,plot=null,lastExplore=null;
  function readout(marks){
   if(!model?.points.length)return;
-  const point=model.points.reduce((best,p)=>Math.abs(p.marks-marks)<Math.abs(best.marks-marks)?p:best,model.points[0]);
+  const point=model.evaluate(marks);if(!point)return;
   if(lastExplore===point.marks)return;lastExplore=point.marks;
-  const message=`${point.marks}/${model.max} marks → ${model.rankLabel} ~${rankfmt(point.rank)}${point.percentile!==undefined?` · ${point.percentile.toFixed(4)} percentile`:''}`;
+  const range=point.rankRange,average=range?.avgRank??point.rank;
+  const message=`${point.marks}/${model.max} marks → ${model.rankLabel} ${range?`${rankfmt(range.minRank)} – ${rankfmt(range.maxRank)} · Avg ~${rankfmt(average)}`:`~${rankfmt(average)}`}${point.percentile!==null&&point.percentile!==undefined?` · ${point.percentile.toFixed(4)} percentile`:''}`;
   const output=panel.querySelector('.trajectory-readout');output.textContent=message;
   const control=panel.querySelector('.trajectory-control');control.value=point.marks;control.setAttribute('aria-valuetext',message);
   const cursor=panel.querySelector('[data-trajectory-cursor]');
-  if(cursor&&plot){cursor.hidden=false;cursor.setAttribute('cx',plot.x(point.marks));cursor.setAttribute('cy',plot.y(point.rank));cursor.style.display='';}
+  if(cursor&&plot){cursor.hidden=false;cursor.setAttribute('cx',plot.x(point.marks));cursor.setAttribute('cy',plot.y(average));cursor.style.display='';}
  }
  function update(){
   frame=0;lastExplore=null;model=getModel();if(!model){panel.hidden=true;stats.querySelector('.next-tier-card')?.remove();return;}
+  const collegeStat=stats.querySelector('[data-college-count]')?.closest('.stat-card')?.outerHTML||stat('Eligible colleges','Run prediction','submit to refresh the college matches');
+  if(model.summary)stats.innerHTML=model.summary.join('')+collegeStat;
   const tier=trajectoryTier(model),card=document.createElement('div');card.className='stat-card next-tier-card';
   card.innerHTML=`<span>Next tier / marks jump</span><strong class="next-tier-value">${esc(tier.value)}</strong><small class="next-tier-detail">${esc(tier.detail)}</small>`;
   stats.querySelector('.next-tier-card')?.remove();stats.insertBefore(card,stats.children[2]||null);
   panel.hidden=false;
   const heading=`<div class="trajectory-heading"><div><h2 id="${prefix}-trajectory-title">Rank trajectory</h2><p class="trajectory-subtitle">${esc(model.label)} · lower ranks are better</p></div></div>`;
-  const description=`<p class="trajectory-note">${esc(model.caption)} Graph and marks jump update live; submit the form to refresh the other summary cards and college matches.</p>`;
+  const description=`<p class="trajectory-note">${esc(model.caption)} Estimates update live; submit to refresh college matches. These are planning estimates, not admission guarantees.</p><p class="trajectory-note">${(model.sources||[]).map(([label,url])=>`<a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(label)}</a>`).join(' · ')}</p>`;
   if(!model.points.length){
-   panel.innerHTML=heading+`<div class="trajectory-unavailable"><strong>${model.rank!==null?`You: ${esc(model.rankLabel)} ${rankfmt(model.rank)}`:'Enter a valid input'}</strong><p>${esc(model.rankOnly?'No COMEDK marks-to-rank curve is present in the source data. Marks cannot be inferred from a counselling closing rank. Your next-tier card shows rank places instead.':model.inputNote||'No supported score curve is available for this input.')}</p></div>`+description;return;
+   panel.innerHTML=heading+`<div class="trajectory-unavailable"><strong>${model.rank!==null?`You: ${esc(model.rankLabel)} ${rankfmt(model.rank)}`:'Enter a valid input'}</strong><p>${esc(model.inputNote||'No supported score curve is available for this input.')}</p></div>`+description;return;
   }
   const width=Math.max(360,Math.min(640,panel.clientWidth-48)),height=300,left=58,right=20,top=42,bottom=44,plotWidth=width-left-right,plotHeight=height-top-bottom;
-  const maxRank=Math.max(100000,model.rank||1,...model.points.map(point=>point.rank)),logMax=Math.log10(maxRank);
+  const maxRank=Math.max(100000,model.rankRange?.maxRank||model.rank||1,...model.points.map(point=>point.rankRange?.maxRank||point.rank)),logMax=Math.log10(maxRank);
   const x=marks=>left+(marks-model.min)/(model.max-model.min)*plotWidth,y=rank=>top+Math.log10(Math.max(1,rank))/logMax*plotHeight;
   plot={x,y,left,width:plotWidth};
-  const path=model.points.map((point,i)=>`${i?'L':'M'}${x(point.marks).toFixed(2)},${y(point.rank).toFixed(2)}`).join(' ');
+  const path=model.points.map((point,i)=>`${i?'L':'M'}${x(point.marks).toFixed(2)},${y(point.rankRange?.avgRank??point.rank).toFixed(2)}`).join(' ');
+  const bandPoints=model.points.filter(point=>point.rankRange);
+  const bandPath=bandPoints.length>1?bandPoints.map((point,i)=>`${i?'L':'M'}${x(point.marks).toFixed(2)},${y(point.rankRange.minRank).toFixed(2)}`).join(' ')+bandPoints.slice().reverse().map(point=>`L${x(point.marks).toFixed(2)},${y(point.rankRange.maxRank).toFixed(2)}`).join(' ')+' Z':'';
   const yTicks=[1,100,1000,10000,100000,1000000].filter(rank=>rank<=maxRank);
   const compact=rank=>rank>=1000000?`${rank/1000000}M`:rank>=1000?`${rank/1000}K`:String(rank);
   const grid=yTicks.map(rank=>`<line class="trajectory-grid" x1="${left}" x2="${width-right}" y1="${y(rank)}" y2="${y(rank)}"/><text class="trajectory-axis-label" text-anchor="end" x="${left-9}" y="${y(rank)+5}">${compact(rank)}</text>`).join('');
   const xTicks=Array.from({length:5},(_,i)=>Math.round(model.min+(model.max-model.min)*i/4));
   const xLabels=xTicks.map(marks=>`<text class="trajectory-axis-label" text-anchor="middle" x="${x(marks)}" y="${height-23}">${marks}</text>`).join('');
-  const markerMarks=model.marks??(model.rankOnly?null:trajectoryInverse(model.points,model.rank));
+  const markerMarks=model.marks??(model.rankOnly?null:inverseScore(model.evaluate,model.rank,model.min,model.max));
   const rankKnown=n(model.rank)!==null,pointKnown=rankKnown&&markerMarks!==null;
   let marker='';
   if(rankKnown){
-   const markerText=`You: ${model.rankLabel} ${model.entered?'':'~'}${rankfmt(model.rank)}`,labelWidth=Math.min(plotWidth,markerText.length*(width<500?11.2:8)+18);
-   const markerX=pointKnown?x(markerMarks):left+plotWidth/2,markerY=y(model.rank),labelX=Math.max(left,Math.min(width-right-labelWidth,markerX-labelWidth/2)),labelY=Math.max(3,markerY-39);
+   const markerText=`You: ${model.rankLabel} · Avg ~${rankfmt(model.rankRange?.avgRank??model.rank)}`,labelWidth=Math.min(plotWidth,markerText.length*(width<500?11.2:8)+18);
+   const markerX=pointKnown?x(markerMarks):left+plotWidth/2,markerY=y(model.rankRange?.avgRank??model.rank),labelX=Math.max(left,Math.min(width-right-labelWidth,markerX-labelWidth/2)),labelY=Math.max(3,markerY-39);
    marker=(pointKnown?`<line class="trajectory-drop" x1="${markerX}" x2="${markerX}" y1="${markerY}" y2="${height-bottom}"/><circle class="trajectory-marker-halo" cx="${markerX}" cy="${markerY}" r="12"/><circle class="trajectory-marker" cx="${markerX}" cy="${markerY}" r="5"/>`:`<line class="trajectory-drop" x1="${left}" x2="${width-right}" y1="${markerY}" y2="${markerY}"/>`)+`<g class="trajectory-marker-label" transform="translate(${labelX},${labelY})"><rect width="${labelWidth}" height="31" rx="6"/><text x="9" y="21">${esc(markerText)}</text></g>`;
   }
   const unsupportedStart=model.points[model.points.length-1].marks;
   const gap=unsupportedStart<model.max?`<rect x="${x(unsupportedStart)}" y="${top}" width="${x(model.max)-x(unsupportedStart)}" height="${plotHeight}" fill="currentColor" opacity=".045"/>`:'';
-  panel.innerHTML=heading+`<svg class="trajectory-svg" viewBox="0 0 ${width} ${height}" role="img" aria-labelledby="${prefix}-curve-title ${prefix}-curve-desc"><title id="${prefix}-curve-title">${esc(model.label)} marks versus ${esc(model.rankLabel)}</title><desc id="${prefix}-curve-desc">Logarithmic rank axis. ${rankKnown?`Your ${esc(model.rankLabel)} is ${rankfmt(model.rank)}.`:'Enter marks or a known rank to place your marker.'} ${esc(model.inputNote||'')} Use the range control below to explore scores.</desc><defs><linearGradient id="${prefix}-rank-gradient" x1="0" y1="0" x2="1" y2="0"><stop stop-color="#3b66ff"/><stop offset="1" stop-color="#2dd4bf"/></linearGradient></defs>${grid}${gap}<text class="trajectory-axis-title" x="${left}" y="18">${esc(model.rankLabel)} · log scale</text>${xLabels}<text class="trajectory-axis-title" text-anchor="middle" x="${left+plotWidth/2}" y="${height-2}">Marks (out of ${model.max})</text><path class="trajectory-line" d="${path}" stroke="url(#${prefix}-rank-gradient)"/>${marker}<circle data-trajectory-cursor class="trajectory-marker" r="4" style="display:none"/><rect class="trajectory-hit-area" x="${left}" y="${top}" width="${plotWidth}" height="${plotHeight}" fill="transparent"/></svg><label for="${prefix}-curve-explore" class="trajectory-subtitle">Explore the curve · drag, tap or use arrow keys</label><input class="trajectory-control" id="${prefix}-curve-explore" type="range" min="${model.points[0].marks}" max="${unsupportedStart}" step="1" value="${Math.round(markerMarks??model.points[0].marks)}" aria-label="Explore ${esc(model.label)} marks and rank"><p class="trajectory-readout" aria-live="polite"></p>${model.inputNote?`<p class="trajectory-note">${esc(model.inputNote)}</p>`:''}${description}`;
+  const chartMarkup=heading+`<svg class="trajectory-svg" viewBox="0 0 ${width} ${height}" role="img" aria-labelledby="${prefix}-curve-title ${prefix}-curve-desc"><title id="${prefix}-curve-title">${esc(model.label)} marks versus ${esc(model.rankLabel)}</title><desc id="${prefix}-curve-desc">Logarithmic rank axis. ${rankKnown?`Your ${esc(model.rankLabel)} average is ${rankfmt(model.rankRange?.avgRank??model.rank)}.`:'Enter marks or a known rank to place your marker.'} The shaded band shows the modeled rank range. ${esc(model.inputNote||'')} Use the range control below to explore scores.</desc><defs><linearGradient id="${prefix}-rank-gradient" x1="0" y1="0" x2="1" y2="0"><stop stop-color="#3b66ff"/><stop offset="1" stop-color="#2dd4bf"/></linearGradient></defs>${grid}${gap}${bandPath?`<path d="${bandPath}" fill="url(#${prefix}-rank-gradient)" opacity=".16" stroke="none"/>`:''}<text class="trajectory-axis-title" x="${left}" y="18">${esc(model.rankLabel)} · log scale</text>${xLabels}<text class="trajectory-axis-title" text-anchor="middle" x="${left+plotWidth/2}" y="${height-2}">Marks (out of ${model.max})</text><path class="trajectory-line" d="${path}" stroke="url(#${prefix}-rank-gradient)"/>${marker}<circle data-trajectory-cursor class="trajectory-marker" r="4" style="display:none"/><rect class="trajectory-hit-area" x="${left}" y="${top}" width="${plotWidth}" height="${plotHeight}" fill="transparent"/></svg><label for="${prefix}-curve-explore" class="trajectory-subtitle">Explore the curve · drag, tap or use arrow keys</label><input class="trajectory-control" id="${prefix}-curve-explore" type="range" min="${model.points[0].marks}" max="${unsupportedStart}" step="1" value="${markerMarks??model.points[0].marks}" aria-label="Explore ${esc(model.label)} marks and rank"><p class="trajectory-readout" aria-live="polite"></p>${model.inputNote?`<p class="trajectory-note">${esc(model.inputNote)}</p>`:''}${description}`;
+  // Keep the active range input in place while a Main marks drag redraws the pin.
+  const slider=model.mainMarks && panel.querySelector('.trajectory-control');
+  if(slider){
+   const template=document.createElement('template');
+   template.innerHTML=chartMarkup;
+   const next=template.content.querySelector('.trajectory-control');
+   while(slider.previousSibling)slider.previousSibling.remove();
+   while(slider.nextSibling)slider.nextSibling.remove();
+   while(next.previousSibling)slider.before(template.content.firstChild);
+   next.remove();slider.after(template.content);
+  }else panel.innerHTML=chartMarkup;
   readout(markerMarks??model.points[0].marks);
  }
  function schedule(){if(!frame)frame=requestAnimationFrame(update);}
  form.addEventListener('input',schedule);form.addEventListener('change',schedule);
  window.addEventListener('resize',schedule,{passive:true});
  form.addEventListener('submit',()=>queueMicrotask(update));form.addEventListener('reset',()=>setTimeout(update,0));
- panel.addEventListener('input',event=>{if(event.target.matches('.trajectory-control'))readout(Number(event.target.value));});
+ panel.addEventListener('input',event=>{
+  if(!event.target.matches('.trajectory-control'))return;
+  if(model.mainMarks){
+   const marks=$('#jee-marks');marks.value=event.target.value;
+   marks.dispatchEvent(new Event('input',{bubbles:true}));
+  }else readout(Number(event.target.value));
+ });
  panel.addEventListener('pointermove',event=>{
   const svg=event.target.closest('.trajectory-svg');if(!svg||!plot||!model?.points.length)return;
   const matrix=svg.getScreenCTM();if(!matrix)return;const point=svg.createSVGPoint();point.x=event.clientX;point.y=event.clientY;
@@ -111,42 +422,72 @@ function setupRankTrajectory(prefix,form,getModel){
  });
  update();
 }
-function jeeTrajectoryModel(marksData,data){
- const advanced=$('#jee-exam').value==='advanced',inputKind=$('#jee-input-mode').value,category=$('#jee-category').value,difficulty=$('#jee-shift').value,max=advanced?360:300;
- const points=advanced?Array.from({length:361},(_,marks)=>({marks,rank:estimateJeeAdvancedAir(marks,difficulty)})):(marksData.curves?.[difficulty]||[]).map(point=>({marks:point.marks,rank:projectedAirRange(point.percentile,1450000,1550000).estimate,percentile:point.percentile}));
- let marks=null,rank=null,percentile=null,inputNote='';
+
+function jeeProfile(){
+ const exam=$('#jee-exam').value,inputKind=$('#jee-input-mode').value,category=$('#jee-category').value,difficulty=$('#jee-shift').value,pwd=$('#jee-pwd').checked,basis=$('#jee-rank-basis')?.value||'air';
+ let air=null,airRange=null,catRank=null,catRange=null,pwdRank=null,pwdRange=null,openPwdRange=null,marks=null,percentile=null,error='',point=null;
  if(inputKind==='marks'){
-  marks=n($('#jee-marks').value);if(marks!==null&&(marks<0||marks>max))marks=null;
-  const point=marks===null?null:points[Math.round(marks)];rank=point?.rank??null;percentile=point?.percentile??null;
+  marks=n($('#jee-marks').value);point=scoreEstimate(exam,marks,{difficulty});
+  if(!point)error='Enter marks from 0 to '+(exam==='advanced'?360:300)+'.';
+  else{marks=point.marks;airRange=point.rankRange;air=airRange.avgRank;percentile=point.percentile;}
  }else if(inputKind==='percentile'){
-  percentile=n($('#jee-percentile').value);if(percentile!==null&&percentile>=0&&percentile<=100)rank=projectedAirRange(percentile,1450000,1550000).estimate;
-  inputNote='The plotted marks are model-equivalent marks for the selected shift, not a recovered raw score.';
+  percentile=n($('#jee-percentile').value);air=percentile===null?null:mainAir(percentile);airRange=air===null?null:mainAirRange(percentile,percentile);
+  if(airRange)air=airRange.avgRank;
+  if(exam!=='main'||air===null)error='Enter a JEE Main percentile from 0 to 100.';
  }else{
-  const entered=n($('#jee-rank').value);
-  if(Number.isInteger(entered)&&entered>0){if(category==='OPEN')rank=entered;else if(!advanced)rank=Math.round(entered/(n(data.categoryRankRatios?.[category]??categoryRankFactor[category]??1)||1));}
-  inputNote=advanced&&category!=='OPEN'?'A known reserved-category rank does not establish AIR. Enter marks or an OPEN AIR for an AIR marker.':'Known AIR is positioned at model-equivalent marks, not a recovered raw score.';
+  const rank=validRank($('#jee-rank').value);
+  if(rank===null)error='Enter a positive whole-number rank.';
+  else if(basis==='pwd'){pwdRank=rank;pwdRange=exactRankRange(rank);if(!pwd)error='Select the PwD seat option to compare a category-PwD rank.';}
+  else if(basis==='category'&&category!=='OPEN'){catRank=rank;catRange=exactRankRange(rank);}
+  else{air=rank;airRange=exactRankRange(rank);}
  }
- const categoryOnly=advanced&&inputKind==='air'&&category!=='OPEN',categoryEntered=n($('#jee-rank').value);
- return{label:advanced?'JEE Advanced · '+difficulty+' paper':'JEE Main · '+difficulty+' shift',min:0,max,points,marks,rank,tierRank:categoryOnly&&Number.isInteger(categoryEntered)&&categoryEntered>0?categoryEntered:null,tierRankLabel:categoryOnly?'category rank':null,percentile,inputKind,rankOnly:categoryOnly,rankLabel:'AIR',entered:inputKind==='air'&&category==='OPEN',inputNote,
-  caption:advanced?'Difficulty-adjusted 360-mark planning model; not an official JEE Advanced score conversion.':'Selected shift curve with the same 1.5 million candidate midpoint used by the rank estimator. Percentile points (pp) and marks jumps are model estimates.'};
+ if(airRange&&(inputKind!=='air'||exam==='advanced')){catRange=categoryRankRange(airRange,category,exam);catRank=catRange?.avgRank??null;}
+ if(airRange&&exam==='main'&&inputKind!=='air'&&pwd){
+  pwdRange=pwdRankRange(airRange,category);
+  openPwdRange=category==='OPEN'?pwdRange:pwdRankRange(airRange,'OPEN');
+ }
+ return{exam,inputKind,category,difficulty,pwd,basis,air,airRange,catRank,catRange,pwdRank,pwdRange,openPwdRange,marks,percentile,point,error,rank:air,entered:inputKind==='air'&&basis==='air'};
 }
-function neetTrajectoryModel(scoreTable){
- const inputKind=$('#neet-input-mode').value,score=n($('#neet-score').value),entered=n($('#neet-rank').value);
- const points=scoreTable.filter(point=>n(point.airEstimate)!==null).map(point=>({marks:point.score,rank:Math.max(1,Math.round(point.airEstimate*2400000/NEET_2025_APPEARED))})).sort((a,b)=>a.marks-b.marks);
- const point=inputKind==='marks'&&score!==null?points.find(point=>point.marks===Math.round(score)):null;
- const rank=inputKind==='marks'?(point?.rank??null):(Number.isInteger(entered)&&entered>0?entered:null);
- return{label:'NEET UG · score-to-AIR scenario',min:140,max:720,points,marks:inputKind==='marks'&&point?Math.round(score):null,rank,rankLabel:'AIR',entered:inputKind==='rank',inputKind,
-  inputNote:inputKind==='marks'&&!point?'This score has no supported AIR estimate in the loaded data. Enter a known AIR instead.':inputKind==='rank'?'Known AIR uses model-equivalent marks only where a matching score band exists.':'',
-  caption:'2025 score bands scaled to the existing 2.4 million candidate midpoint. Only 140–686 has a supported curve; the shaded 687–720 tail is intentionally unestimated. Ties and future score distributions can change actual ranks.'};
+function jeeTrajectoryModel(){
+ const p=jeeProfile(),max=p.exam==='advanced'?360:300,evaluate=marks=>scoreEstimate(p.exam,marks,{difficulty:p.difficulty,allowFractional:true});
+ const categoryOnly=p.inputKind==='air'&&p.air===null,rankBasis=p.pwdRank!==null?'category-PwD rank':'category rank';
+ const note=p.error||(categoryOnly?'An entered '+rankBasis+' is not converted into AIR. The AIR curve has no personal marker for this input.':p.inputKind==='marks'?'Shift difficulty changes the score model; state, category and gender do not change AIR.':'The plotted mark is a model-equivalent score, not a recovered raw mark.');
+ const categoryNote=p.category==='OPEN'?'same as CRL':p.inputKind==='air'&&p.basis==='category'?'entered category rank':p.inputKind==='air'&&p.exam==='main'?'known AIR mode does not infer category rank':p.exam==='advanced'?'2025 category score tables; no estimate below supported category anchors':'modeled category-rank estimate; verify official rank';
+ const mainPercentileText=p.point && p.exam==='main'
+  ? p.point.lowPercentile.toFixed(4)+' – '+p.point.highPercentile.toFixed(4)
+  : p.percentile===null?'Known rank':p.percentile.toFixed(4);
+ const selectedLabel=p.pwd?'Category-PwD rank':'Category rank';
+ const selectedSub=p.pwdRank!==null?'official rank · exact input':p.pwd&&p.exam==='main'&&p.inputKind==='air'?'Known AIR mode does not infer a Category-PwD rank; enter the official rank to compare PwD rows.':p.pwd&&p.exam==='main'&&p.pwdRange?'High-variance planning estimate (small PwD pool); enter official PwD rank when available.':p.pwd&&p.pwdRange===null?'Marks and AIR alone cannot determine a category-PwD rank; enter the official rank to compare PwD rows.':categoryNote;
+ const summary=[stat(p.exam==='main'?'Percentile':'Advanced marks',p.error?'—':p.exam==='main'?mainPercentileText:(p.marks===null?'Known rank':p.marks+'/360'),p.exam==='main'?(p.point?'Mid: '+p.percentile.toFixed(4)+' · ':'')+'2027 pool scenario: 1.58–1.65M (mid 1.615M)':'Historical difficulty scenario; subject qualification also applies'),stat(p.entered?'Entered AIR range':'Estimated AIR range',p.error?'—':rangeText(p.airRange),p.airRange?rangeAverageText(p.airRange)+(p.entered?' · exact known rank':' · modeled spread'):'AIR not inferred from entered category rank'),stat(p.pwdRank!==null?'Entered PwD rank':selectedLabel,rangeText(p.pwd?p.pwdRange:p.catRange),p.pwd?selectedSub:(p.catRange?rangeAverageText(p.catRange)+' · '+categoryNote:categoryOnly?'Enter an AIR to estimate category rank':categoryNote))];
+ return{mainMarks:p.exam==='main'&&p.inputKind==='marks',label:(p.exam==='advanced'?'JEE Advanced':'JEE Main')+' · '+p.difficulty,min:0,max,points:scoreCurve(p.exam,{difficulty:p.difficulty}),evaluate,marks:p.error?null:p.marks,rank:p.error||categoryOnly?null:p.airRange?.avgRank??null,rankRange:categoryOnly?null:p.airRange,percentile:p.percentile,inputKind:p.inputKind,rankOnly:categoryOnly,rankLabel:'AIR',tierRank:p.error||!categoryOnly?null:p.pwdRange?.avgRank??p.catRange?.avgRank,tierRankLabel:categoryOnly?rankBasis:null,entered:p.entered,inputNote:note,summary,
+ caption:p.exam==='main'?'2025–2026 75-question shift analysis. AIR bounds use candidate-pool scenarios of 1.58M, 1.615M and 1.65M. Category and PwD ranks are separate high-variance planning estimates; official ranks take precedence.':'Easy / Moderate / Tough reflect 2024 / 2025 / 2022 historical scenarios. Rank bands use at least ±8% (±10% for easy/tough), one-quarter of local one-mark rank density, or a 2√rank tie-spread floor, whichever is largest; these are not official confidence intervals. Full-range tails are modeled; this curve does not establish aggregate or subject qualification.',
+ sources:p.exam==='main'?[['NTA normalization','https://jeemain.nta.ac.in/images/Jeemain-FAQ.pdf'],['2026 shift analysis','https://competishun.com/jee-main-2026-final-cutoff-marks-vs-percentile-shift-wise-analysis/']]:[['JEE Advanced 2025 report','https://jeeadv.ac.in/reports/2025.pdf'],['2024 report','https://jeeadv.ac.in/reports/2024.pdf'],['2022 report','https://jeeadv.ac.in/reports/2022.pdf']]};
+}
+function neetProfile(){
+ const inputKind=$('#neet-input-mode').value,marks=inputKind==='marks'?n($('#neet-score').value):null,point=inputKind==='marks'?scoreEstimate('neet',marks):null;
+ const rawRank=inputKind==='marks'?point?.rank??null:validRank($('#neet-rank').value),rankRange=inputKind==='marks'?point?.rankRange:exactRankRange(rawRank),rank=rankRange?.avgRank??null;
+ return{inputKind,marks,rank,rankRange,point,error:rank===null?'Enter whole-number marks from 0 to 720 or a positive whole AIR.':''};
+}
+function neetTrajectoryModel(){
+ const p=neetProfile(),evaluate=marks=>scoreEstimate('neet',marks,{allowFractional:true});
+ return{label:'NEET UG · projected 2.35 million candidates',min:0,max:720,points:scoreCurve('neet'),evaluate,marks:p.error?null:p.marks,rank:p.rank,rankRange:p.rankRange,rankLabel:'AIR',entered:p.inputKind==='rank',inputKind:p.inputKind,
+ summary:[stat('Score',p.marks===null?'Known AIR':p.marks+'/720','full-range continuous model'),stat(p.inputKind==='rank'?'Entered AIR range':'Estimated AIR range',rangeText(p.rankRange),rangeAverageText(p.rankRange)+(p.inputKind==='rank'?' · exact known rank':' · modeled spread')),stat('Category / PwD rank','Use AIR','MCC category cutoffs are compared with AIR; no category-rank conversion is assumed')],
+ inputNote:p.error||(p.marks!==null&&(p.marks<135||p.marks>715)?'This score is in an extrapolated tail, not a published 2026 score/rank observation.':'Ties, paper difficulty and the candidate distribution affect the eventual AIR.'),
+ caption:'2026 score/count references are scaled to an assumed 2.35 million candidates. Rank bands use at least ±12%, one-quarter of local one-mark rank density, or a 2√rank tie-spread floor, whichever is largest; this is not an NTA confidence interval. A smooth model fills every mark; ranks outside observed bands are extrapolations. State and category filters do not rescale AIR.',
+ sources:[['NTA 2026 score counts','https://cdnbbsr.s3waas.gov.in/s37bc1ec1d9c3426357e69acd5bf320061/uploads/2026/07/20260716477215762.pdf'],['Score/rank analysis','https://medicine.careers360.com/articles/neet-result-marks-vs-rank']]};
+}
+function kcetProfile(){
+ const exam=$('#kcet-exam').value,inputKind=$('#kcet-input-mode').value,board=n($('#kcet-board').value),marks=inputKind==='rank'?null:n($('#kcet-marks').value),point=inputKind==='rank'?null:scoreEstimate(exam,marks,{board});
+ const rankRange=inputKind==='rank'?exactRankRange(validRank($('#kcet-rank').value)):point?.rankRange??null,rank=rankRange?.avgRank??null;
+ return{exam,inputKind,board,marks,rank,rankRange,point,error:rank===null?(exam==='KCET'?'Enter board PCM (0–100%) and whole marks (0–180), or a positive whole rank.':'Enter whole COMEDK marks (0–180) or a positive whole rank.'):''};
 }
 function kcetTrajectoryModel(){
- const comedk=$('#kcet-exam').value==='COMEDK',inputKind=$('#kcet-input-mode').value,board=n($('#kcet-board').value),marks=n($('#kcet-marks').value),entered=n($('#kcet-rank').value);
- const validBoard=board!==null&&board>=0&&board<=100;
- const points=comedk||!validBoard?[]:Array.from({length:181},(_,marks)=>({marks,rank:Math.max(1,Math.round(350000*Math.pow(Math.max(0,1-(board+marks/180*100)/200),2.05)))}));
- const point=inputKind!=='rank'&&validBoard&&marks!==null&&marks>=0&&marks<=180?{marks,rank:Math.max(1,Math.round(350000*Math.pow(Math.max(0,1-(board+marks/180*100)/200),2.05)))}:null;
- return{label:comedk?'COMEDK UGET · known rank':'KCET · '+(validBoard?`${board}% board PCM`:'enter board PCM'),min:0,max:180,points,board:validBoard?board:undefined,marks:point?marks:null,rank:inputKind==='rank'?(Number.isInteger(entered)&&entered>0?entered:null):(point?.rank??null),rankLabel:comedk?'COMEDK rank':'KCET rank',entered:inputKind==='rank',inputKind,rankOnly:comedk,
-  inputNote:comedk?'COMEDK rank is a separate merit list; KCET marks are never converted to COMEDK rank.':!validBoard?'Enter board PCM between 0 and 100 to draw the KCET curve.':inputKind==='rank'?'Equivalent marks use the board PCM currently entered. Change board PCM in Composite mode to explore another scenario.':'Board PCM is held fixed while the KCET marks change.',
-  caption:comedk?'College matching continues to use your entered COMEDK rank unchanged. A verified marks-to-rank dataset is required before a marks curve or marks jump can be displayed.':'Same 50% board PCM + 50% KCET score heuristic as the estimator. A milestone may remain unreachable even at 180 marks with the selected board PCM.'};
+ const p=kcetProfile(),comedk=p.exam==='COMEDK',validBoard=p.board!==null&&p.board>=0&&p.board<=100,evaluate=marks=>scoreEstimate(p.exam,marks,{board:p.board,allowFractional:true});
+ return{label:comedk?'COMEDK · modeled average shift':'KCET · '+(!validBoard?'enter board PCM':p.board+'% board PCM'),min:0,max:180,points:scoreCurve(p.exam,{board:p.board}),evaluate,board:comedk||!validBoard?undefined:p.board,marks:p.error?null:p.marks,rank:p.rank,rankRange:p.rankRange,rankOnly:!comedk&&!validBoard,rankLabel:comedk?'COMEDK rank':'KCET rank',entered:p.inputKind==='rank',inputKind:p.inputKind,
+ summary:[stat(comedk?'COMEDK marks':'Composite score',p.inputKind==='rank'?'Known rank':p.point?(comedk?p.marks+'/180':p.point.composite.toFixed(2)+'%'):'—',comedk?'raw-score planning scenario':'50% board PCM + 50% test PCM'),stat(p.inputKind==='rank'?'Entered rank range':'Estimated rank range',rangeText(p.rankRange),rangeAverageText(p.rankRange)+(p.inputKind==='rank'?' · exact known rank':' · modeled spread')),stat('Category rank','Use exam rank',comedk?'GM / KKR compare with COMEDK rank':'KEA category cutoffs use common merit rank')],
+ inputNote:p.error||(comedk?'COMEDK normalizes across sessions. This curve is a modeled average; a raw mark cannot determine an official normalized rank.':!validBoard?'Enter board PCM from 0 to 100 in Composite mode for a marks jump. Your known rank still works for college matching.':p.inputKind==='rank'?'Equivalent marks depend on the board PCM entered in Composite mode.':'Board PCM stays fixed as the test marks vary.'),
+ caption:comedk?'Public score/rank bands disagree. This is an explicit planning scenario with bands of at least ±22%, one-quarter of local one-mark rank density, or a 2√rank tie-spread floor, whichever is largest; it is not an official COMEDK rank distribution.':'Equal PCM weighting follows KEA rules. The composite-to-rank density and 350,000-candidate scenario are modeled assumptions; bands use at least ±18%, one-quarter of local one-mark rank density, or a 2√rank tie-spread floor, whichever is largest, not an official KEA confidence interval.',
+ sources:comedk?[['COMEDK 2026 brochure','https://mail.comedk.org/uploads/Information-brochure-2026-version-1.0.pdf'],['2026 score bands','https://www.collegedekho.com/exam/comedk-uget/rank-predictor'],['2025 score bands','https://collegedunia.com/articles/e-67-comedk-uget-marks-vs-rank-analysis'],['Public score bands','https://www.shiksha.com/engineering/articles/comedk-2026-marks-vs-rank-blogId-230113']]:[['KEA 2026 bulletin (mirror)','https://cdn-images.prepp.in/public/image/kcet-notification-2026-1772521039.pdf'],['KCET marks/rank bands','https://engineering.careers360.com/articles/kcet-marks-vs-rank'],['KCET composite score and rank bands','https://collegedunia.com/exams/kcet/marks-vs-rank']]};
 }
 function stateFor(name=''){
  const s=String(name).toLowerCase();const rules=[['tiruchirappalli|trichy','Tamil Nadu'],['calicut|kozhikode','Kerala'],['surathkal|karnataka','Karnataka'],['warangal','Telangana'],['bhubaneswar|rourkela','Odisha'],['hamirpur','Himachal Pradesh'],['jalandhar','Punjab'],['jaipur|malaviya','Rajasthan'],['kurukshetra','Haryana'],['agartala','Tripura'],['silchar','Assam'],['patna','Bihar'],['raipur','Chhattisgarh'],['durgapur','West Bengal'],['malda','West Bengal'],['jamshedpur','Jharkhand'],['bhopal','Madhya Pradesh'],['allahabad|prayagraj','Uttar Pradesh'],['srinagar','Jammu and Kashmir'],['surat','Gujarat'],['nagpur','Maharashtra'],['goa','Goa'],['delhi','Delhi'],['manipur','Manipur'],['meghalaya','Meghalaya'],['mizoram','Mizoram'],['nagaland','Nagaland'],['sikkim','Sikkim'],['uttarakhand','Uttarakhand'],['pondicherry|puducherry','Puducherry'],['arunachal','Arunachal Pradesh'],['andhra pradesh','Andhra Pradesh']];
@@ -198,13 +539,30 @@ function syncNeetChoices(records){const saved=readChoices('neet');if(!Array.isAr
 function renderTable(prefix,state,renderer){const q=($(`#${prefix}-search`)?.value||'').trim().toLowerCase(),chance=chanceFilter(prefix),maxFee=prefix==='neet'?n($('#neet-max-fee')?.value):null;let rows=state.rows.filter(r=>(!q||r._search.includes(q))&&(chance==='all'||r.chance===chance)&&(maxFee===null||(n(r.annualFeeNumeric)!==null&&n(r.annualFeeNumeric)<=maxFee)));const distanceSort=(a,b)=>(a._distance??Infinity)-(b._distance??Infinity);const descendingSort=key=>(a,b)=>{const x=n(a[key]),y=n(b[key]);return x===null?(y===null?distanceSort(a,b):1):y===null?-1:y-x||distanceSort(a,b)};if(prefix==='neet'){const sort=$('#neet-sort')?.value||'rank';if(sort==='fee')rows.sort((a,b)=>{const x=n(a.annualFeeNumeric),y=n(b.annualFeeNumeric);return x===null?(y===null?distanceSort(a,b):1):y===null?-1:x-y||distanceSort(a,b)});else if(sort==='stipend')rows.sort(descendingSort('stipendNumeric'));else if(sort==='bond')rows.sort((a,b)=>Number(Boolean(a.hasBond))-Number(Boolean(b.hasBond))||distanceSort(a,b));else rows.sort(distanceSort)}else{const sort=$(`#${prefix}-sort`)?.value||'rank';if(sort==='branch-lpa')rows.sort(descendingSort('branchAvgLpaNumeric'));else if(sort==='peak-lpa')rows.sort(descendingSort('highestLpaNumeric'));else rows.sort(distanceSort)}const total=rows.length,collegeTotal=new Set(rows.map(r=>r.college)).size,eligibleCollegeTotal=new Set(rows.filter(r=>r.chance!=='Reference only').map(r=>r.college)).size,limit=prefix==='neet'?700:400;renderer(rows.slice(0,limit));const count=$(`#${prefix}-stats [data-college-count]`);if(count)count.textContent=eligibleCollegeTotal.toLocaleString();return {total,collegeTotal,eligibleCollegeTotal,shown:Math.min(total,limit)}}
 function saveButton(prefix,r){const id=makeId(prefix,r),saved=readChoices(prefix).some(x=>makeId(prefix,x)===id);return `<button class="save-choice ${saved?'saved':''}" type="button" data-prefix="${prefix}" data-save-choice="${esc(id)}" aria-label="${saved?'Remove from':'Add to'} counseling choice list" aria-pressed="${saved}">${saved?'★ Shortlisted':'☆ + Shortlist'}</button>`}
 function rankChange(rank,closing){rank=n(rank);closing=n(closing);return rank&&closing?Math.abs(rank-closing)/closing:null}
+function dedupeJeeSeatRows(rows,selectedCategory){
+ const normal=value=>String(value??'').normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' ');
+ const chanceOrder={'Safe':4,'Moderate':3,'Ambitious':2,'Outside range':1,'Reference only':0};
+ const score=row=>[chanceOrder[row.chance]??-1,probabilityPercent(row._comparisonRank,row.closingRank)??-1,jeeCategoryBase(row.category)===selectedCategory?1:0];
+ const preferred=(candidate,current)=>{
+  const a=score(candidate),b=score(current);
+  for(let i=0;i<a.length;i++)if(a[i]!==b[i])return a[i]>b[i];
+  return false;
+ };
+ const groups=new Map();
+ for(const row of rows){
+  const key=[row.college,row.program||row.branch,row.branch,row.quota,row.gender,Boolean(row.isPreparatory),String(row.category||'').toUpperCase().includes('PWD')].map(normal).join('|');
+  const current=groups.get(key);
+  if(!current){groups.set(key,row);continue}
+  if(preferred(row,current))groups.set(key,row);
+ }
+ return[...groups.values()];
+}
 function attachSearch(r,prefix){r._search=[r.college,r.program,r.course,r.branch,r.city,r.state,r.quota,r.category,r.gender].filter(Boolean).join(' ').toLowerCase();return r}
 function matchCategory(dataValue,wanted){const x=String(dataValue||'').toUpperCase().trim(),w=String(wanted||'').toUpperCase().trim();return x===w||x.startsWith(`${w} `)||x.startsWith(`${w}(`)}
-function toggleInputs(select,sets){const apply=()=>{for(const [selector,values] of Object.entries(sets))$$(selector).forEach(el=>el.hidden=!values.includes(select.value))};select.addEventListener('change',apply);apply()}
+function toggleInputs(select,sets){const apply=()=>{for(const [selector,values] of Object.entries(sets))$$(selector).forEach(el=>{el.hidden=!values.includes(select.value);el.querySelectorAll('input,select').forEach(input=>input.disabled=el.hidden);})};select.addEventListener('change',apply);apply()}
 function setupTwoStep(prefix,form,mode,directModes){const panel=$(`#${prefix}-result-panel`),view=$(`#${prefix}-view-colleges`),stats=$(`#${prefix}-stats`),submit=form.querySelector('button[type="submit"]'),direct=()=>directModes.includes(mode.value);function reset(){panel.hidden=true;view.disabled=true;stats.innerHTML='';submit.textContent=direct()?'Find colleges by known rank':'Estimate rank'}mode.addEventListener('change',reset);form.addEventListener('reset',()=>setTimeout(reset,0));view.addEventListener('click',()=>{if(view.disabled)return;panel.hidden=false;view.disabled=true;panel.scrollIntoView({behavior:'smooth',block:'start'})});reset();return{reset,complete(){if(direct()){panel.hidden=false;view.disabled=true}else{panel.hidden=true;view.disabled=false}}}}
-function projectedAirRange(percentile,lowPool,highPool){const fraction=(100-Math.max(0,Math.min(100,Number(percentile))))/100;return{low:Math.max(1,Math.round(lowPool*fraction)),high:Math.max(1,Math.round(highPool*fraction)),estimate:Math.max(1,Math.round(((lowPool+highPool)/2)*fraction))}}
 function probabilityPercent(rank,closing){rank=n(rank);closing=n(closing);if(!rank||!closing)return null;return Math.max(5,Math.min(99,Math.round(50+280*(1-rank/closing))))}
-function probabilityMarkup(rank,closing,chance){const percent=probabilityPercent(rank,closing);if(percent==null||chance==='Reference only')return `${badge(chance)}<span class="small">Chance not comparable across rank lists</span>`;return `<div class="course-chance"><div><strong>${percent}%</strong> chance ${badge(chance)}</div><span class="probability-track" role="meter" aria-label="Heuristic seat chance" aria-valuemin="5" aria-valuemax="99" aria-valuenow="${percent}"><span class="probability-fill chance-${chance.toLowerCase()}" style="width:${percent}%"></span></span></div>`}
+function probabilityMarkup(rank,closing,chance,optimistic=false){const percent=probabilityPercent(rank,closing),reach=optimistic?'<strong class="small">Optimistic rank bound reaches this cutoff</strong>':'';if(chance==='Outside range')return `${badge(chance)}${reach}<span class="small">Average rank is beyond the modeled match band</span>`;if(percent==null||chance==='Reference only')return `${badge(chance)}${reach}<span class="small">Chance not comparable across rank lists</span>`;return `<div class="course-chance"><div><strong>${percent}%</strong> chance ${badge(chance)}</div><span class="probability-track" role="meter" aria-label="Heuristic seat chance based on average rank" aria-valuemin="5" aria-valuemax="99" aria-valuenow="${percent}"><span class="probability-fill chance-${chance.toLowerCase()}" style="width:${percent}%"></span></span>${reach}</div>`}
 function inferCity(name=''){const s=String(name).toLowerCase(),rules=[['tiruchirappalli|trichy','Tiruchirappalli'],['calicut|kozhikode','Kozhikode'],['surathkal','Surathkal'],['warangal','Warangal'],['bhubaneswar','Bhubaneswar'],['rourkela','Rourkela'],['hamirpur','Hamirpur'],['jalandhar','Jalandhar'],['jaipur','Jaipur'],['kurukshetra','Kurukshetra'],['agartala','Agartala'],['silchar','Silchar'],['patna','Patna'],['raipur','Raipur'],['durgapur','Durgapur'],['malda','Malda'],['jamshedpur','Jamshedpur'],['bhopal','Bhopal'],['allahabad|prayagraj','Prayagraj'],['srinagar','Srinagar'],['surat','Surat'],['nagpur','Nagpur'],['bengaluru|bangalore','Bengaluru'],['mysuru|mysore','Mysuru'],['mangaluru|mangalore','Mangaluru'],['belagavi|belgaum','Belagavi'],['hubballi|hubli','Hubballi'],['dharwad','Dharwad'],['new delhi|delhi','New Delhi'],['guwahati','Guwahati'],['chennai','Chennai'],['mumbai','Mumbai'],['pune','Pune'],['hyderabad','Hyderabad'],['kolkata','Kolkata'],['ahmedabad','Ahmedabad'],['kochi','Kochi'],['thiruvananthapuram|trivandrum','Thiruvananthapuram']];for(const [pattern,city] of rules)if(new RegExp(pattern,'i').test(s))return city;return ''}
 function collegeLocation(r,prefix){const usable=value=>{const text=String(value??'').trim();return text&&!/^(?:location\s+(?:not\s+updated|not\s+published|unavailable|not\s+available|not\s+found)|(?:city|state|location)\s+(?:not\s+updated|unknown|unavailable)|not\s+updated|unknown|unavailable|n\/?a|none|null)$/i.test(text)?text:''},city=usable(r.city)||inferCity(r.college),stateName=usable(r.state)||usable(r.collegeState)||stateFor(r.college)||(prefix==='kcet'?'Karnataka':'');return [city,stateName].filter(Boolean).join(', ')||usable(r.instituteType)||usable(r.collegeType)||'All-India Institute'}
 function collegeQuota(r,prefix){if(prefix==='jee')return r.quota==='HS'?'Home State':r.quota==='OS'?'Other State':r.quota==='AI'?'All India':r.quota;if(prefix==='neet')return r.quotaLabel||(['State','SQ'].includes(r.counsellingQuota)?'SQ — state counselling':'AIQ / open counselling');return r.quota==='HK'?'KCET · 371J / HK':'KCET / COMEDK'}
@@ -224,141 +582,160 @@ function renderCollegeCards(prefix,state,rows){
    if(prefix==='neet'&&courseKinds.size>1&&!seenMedicalCourses.has(courseKey)){courseMedicalSummary=medicalCollegeSummary(r,stipends.length>1);seenMedicalCourses.add(courseKey)}
    const branchPlacement=prefix==='neet'?'':`<div class="course-package"><span class="small">Branch Avg LPA</span><strong>${esc(r.branchAvgLpa?r.branchAvgLpa.replace(/^Avg:\s*/i,''):'Not listed')}</strong></div>`;
    const medicalNotes=prefix==='neet'?`<span class="small">${esc(r.categoryBasis||'')}</span><span class="small">${esc(r.eligibilityNote||'')}</span><span class="small">${esc(r.annualFeeBasis||'Applicable annual fee')}: ${esc(medicalValue(r.annualFeeNumeric,'money'))}</span>`:'';
-   return `<article class="${prefix==='neet'?'course-row':'course-row engineering-course-row'}"><div class="course-main"><strong>${esc(r.program||r.course||r.branch||'Course not named')}</strong><span class="small">${esc(r.branch||r.course||'')} · ${esc(collegeQuota(r,prefix))} · ${esc(r.category||'Category not published')}${r.gender?` · ${esc(r.gender)}`:''}${r.rankBasis?` · ${esc(r.rankBasis)}`:''}</span>${medicalNotes}</div><div class="course-rank"><span class="small">${prefix==='neet'?'Projected closing AIR':'Closing rank'}</span><strong>${rankfmt(r.closingRank)}</strong></div>${branchPlacement}<div class="course-probability">${prefix==='neet'?badge(r.chance):probabilityMarkup(state.rank,r.closingRank,r.chance)}</div><div class="course-insights">${courseMedicalSummary}<span>${prefix==='neet'?neetTrendMarkup(r):trendMarkup(r)}</span></div><div class="course-save">${saveButton(prefix,r)}</div></article>`
+   return `<article class="${prefix==='neet'?'course-row':'course-row engineering-course-row'}"><div class="course-main"><strong>${esc(r.program||r.course||r.branch||'Course not named')}</strong><span class="small">${esc(r.branch||r.course||'')} · ${esc(collegeQuota(r,prefix))} · ${esc(r.category||'Category not published')}${r.gender?` · ${esc(r.gender)}`:''}${r.rankBasis?` · ${esc(r.rankBasis)}`:''}</span>${medicalNotes}</div><div class="course-rank"><span class="small">${prefix==='neet'?'Projected closing AIR':'Closing rank'}</span><strong>${rankfmt(r.closingRank)}</strong></div>${branchPlacement}<div class="course-probability">${prefix==='neet'?`${badge(r.chance)}${r._optimisticReachable?'<strong class="small">Optimistic rank bound reaches this cutoff</strong>':''}`:probabilityMarkup(r._comparisonRank??state.rank,r.closingRank,r.chance,r._optimisticReachable)}</div><div class="course-insights">${courseMedicalSummary}<span>${prefix==='neet'?neetTrendMarkup(r):trendMarkup(r)}</span></div><div class="course-save">${saveButton(prefix,r)}</div></article>`
   }).join('')}</div></details>`
  }).join('');
 }
 
+
+function bindProfileInvalidation(form,state,twoStep){
+ const invalidate=()=>{state.rows=[];state.byId.clear();twoStep.reset();const error=form.querySelector('[data-profile-error]');if(error)error.hidden=true;};
+ form.addEventListener('input',invalidate);form.addEventListener('change',invalidate);
+ form.addEventListener('reset',()=>setTimeout(invalidate,0));
+}
+function profileError(prefix,message){
+ const form=$('#'+prefix+'-form');let box=form.querySelector('[data-profile-error]');
+ if(!box){box=document.createElement('p');box.className='notice';box.dataset.profileError='';box.setAttribute('role','alert');form.querySelector('.button-row').after(box);}
+ box.textContent=message;box.hidden=false;
+}
 async function initJee(){
  const prefix='jee',form=$('#jee-form');if(!form)return;
- const state={rows:[],byId:new Map(),rank:null,air:null,categoryRank:null};
- let data,marksData;
- try{[data,marksData]=await Promise.all([load('josaa-cutoffs.json'),load('jee-marks-percentile.json')])}catch(e){status($('#jee-result-note'),e.message);return}
- const exam=$('#jee-exam'),mode=$('#jee-input-mode'),homeState=$('#jee-home-state'),homeStateField=$('#jee-home-state-field'),advancedQuotaNote=$('#jee-advanced-quota-note'),marksInput=$('#jee-marks'),shiftInput=$('#jee-shift'),percentileOption=mode.querySelector('option[value="percentile"]'),twoStep=setupTwoStep(prefix,form,mode,['air']);
- function updateModeFields(){const advanced=exam.value==='advanced';$('.jee-marks-field').hidden=mode.value!=='marks';$('.jee-shift-field').hidden=mode.value!=='marks';$('.jee-percentile-field').hidden=advanced||mode.value!=='percentile';$('.jee-air-field').hidden=mode.value!=='air'}
- function updateExamForm(){
+ const state={rows:[],byId:new Map(),rank:null};let data,marksData;
+ try{[data,marksData]=await Promise.all([load('josaa-cutoffs.json'),load('jee-marks-percentile.json')]);configureMainModels(marksData);}catch(error){status($('#jee-result-note'),error.message);return;}
+ const exam=$('#jee-exam'),mode=$('#jee-input-mode'),home=$('#jee-home-state'),marks=$('#jee-marks'),shift=$('#jee-shift'),basis=$('#jee-rank-basis'),twoStep=setupTwoStep(prefix,form,mode,['air']);
+ function updateForm(){
   const advanced=exam.value==='advanced';
-  percentileOption.hidden=advanced;
+  mode.querySelector('[value="percentile"]').hidden=advanced;
   if(advanced&&mode.value==='percentile')mode.value='marks';
-  $('#jee-input-mode option[value="marks"]').textContent=advanced?'Expected JEE Advanced marks + paper difficulty':'Expected JEE Main marks + shift';
-  $('#jee-input-mode option[value="percentile"]').textContent='Known JEE Main percentile';
-  $('#jee-input-mode option[value="air"]').textContent=advanced?'Known JEE Advanced AIR / Category Rank':'Known AIR / category rank';
-  $('#jee-marks-label').textContent=advanced?'Expected JEE Advanced Marks (out of 360)':'Expected JEE Main Marks (out of 300)';
-  marksInput.max=advanced?'360':'300';
-  marksInput.placeholder=advanced?'e.g. 165':'e.g. 150';
-  if(!advanced&&Number(marksInput.value)>300)marksInput.value='300';
-  $('#jee-shift-label').textContent=advanced?'JEE Advanced Paper Difficulty':'JEE Main Shift Difficulty';
-  const difficultyLabels=advanced?{moderate:'Moderate Paper',tough:'Tough Paper',easy:'Easy Paper'}:{moderate:'Moderate',easy:'Easy',tough:'Tough'};
-  for(const value of advanced?['moderate','tough','easy']:['moderate','easy','tough']){
-   const option=shiftInput.querySelector(`option[value="${value}"]`);
-   option.textContent=difficultyLabels[value];
-   shiftInput.append(option)
-  }
-  homeStateField.hidden=advanced;
-  homeState.disabled=advanced;
-  homeState.required=!advanced;
-  advancedQuotaNote.hidden=!advanced;
-  $('#jee-rank-label').textContent=advanced?'Known JEE Advanced AIR / category rank':'Rank';
-  $('#jee-rank').placeholder=advanced?'AIR for OPEN; JEE Advanced category rank for reserved seats':'AIR for OPEN; category rank for reserved seats';
-  updateModeFields()
+  mode.querySelector('[value="marks"]').textContent=advanced?'Expected Advanced marks + paper difficulty':'Expected Main marks + shift';
+  $('.jee-marks-field').hidden=mode.value!=='marks';
+  $('.jee-shift-field').hidden=false;
+  $('.jee-percentile-field').hidden=advanced||mode.value!=='percentile';
+  $('.jee-air-field').hidden=mode.value!=='air';
+  marks.disabled=mode.value!=='marks';$('#jee-percentile').disabled=advanced||mode.value!=='percentile';$('#jee-rank').disabled=mode.value!=='air';basis.disabled=mode.value!=='air';
+  marks.max=advanced?'360':'300';marks.step='1';
+  if(!advanced)$('#jee-percentile').step='any';
+  if(!advanced&&n(marks.value)>300)marks.value='300';
+  $('#jee-marks-label').textContent='Expected JEE '+(advanced?'Advanced marks (out of 360)':'Main marks (out of 300)');
+  $('#jee-shift-label').textContent=(advanced?'Historical paper difficulty':'Shift difficulty')+' / equivalent-score curve';
+  $('#jee-home-state-field').hidden=advanced;home.disabled=advanced;home.required=!advanced;
+  const note=$('#jee-advanced-quota-note');note.hidden=!advanced;
+  if(advanced)form.querySelector('.button-row').before(note);
+  else $('#jee-home-state-field').append(note);
+  $('#jee-rank-label').textContent=basis.value==='pwd'?'Known category-PwD rank':basis.value==='category'?'Known category rank':'Known All India Rank (CRL)';
+  $('#jee-rank').placeholder='Enter the rank from the selected list';
  }
- exam.addEventListener('change',()=>{updateExamForm();twoStep.reset()});
- mode.addEventListener('change',()=>{updateModeFields();twoStep.reset()});
- form.addEventListener('reset',()=>setTimeout(updateExamForm,0));
- updateExamForm();
- function draw(){const result=renderTable(prefix,state,rows=>renderCollegeCards(prefix,state,rows));status($('#jee-result-note'),`${result.total.toLocaleString()} eligible course rows across ${result.eligibleCollegeTotal.toLocaleString()} colleges${result.total>result.shown?` - showing first ${result.shown}`:''}. Chances are rank-based heuristics; placement figures come from the supplied college list.`);return result}
- setupSearchAndFilters(prefix,state,draw);initChoices(prefix,state);
- form.addEventListener('submit',e=>{
-  e.preventDefault();twoStep.reset();
-  try{
-   const type=exam.value,category=$('#jee-category').value,imode=mode.value,home=homeState.value;
-   let air=null,catRank=null,percentile=null,sourceLabel='',airRange=null;
-   if(imode==='marks'){
-    const marks=Number(marksInput.value),maxMarks=type==='advanced'?360:300;
-    if(!Number.isFinite(marks)||marks<0||marks>maxMarks)throw Error(`Enter valid marks from 0 to ${maxMarks}.`);
-    if(type==='advanced'){
-     air=estimateJeeAdvancedAir(marks,shiftInput.value);
-     catRank=categoryRank(air,category,marksData.categoryRankRatios);
-     airRange=estimatedAirRange(air);
-     sourceLabel=`JEE Advanced 360-mark curve · ${shiftInput.options[shiftInput.selectedIndex].text}`;
-    }else{
-     const curve=marksData.curves?.[shiftInput.value];
-     if(!curve?.length)throw Error('JEE Main marks curve is missing.');
-     const point=curve[Math.round(marks)];
-     percentile=point.percentile;
-     airRange=projectedAirRange(percentile,1450000,1550000);
-     air=airRange.estimate;
-     catRank=categoryRank(air,category,marksData.categoryRankRatios);
-     sourceLabel=`${shiftInput.value} shift estimate · 2025 curve`
-    }
-   }else if(imode==='percentile'){
-    if(type==='advanced')throw Error('JEE Advanced does not use a percentile input. Choose marks or a known AIR / category rank.');
-    percentile=Number($('#jee-percentile').value);
-    if(!Number.isFinite(percentile)||percentile<0||percentile>100)throw Error('Enter a percentile from 0 to 100.');
-    airRange=projectedAirRange(percentile,1450000,1550000);
-    air=airRange.estimate;
-    catRank=categoryRank(air,category,marksData.categoryRankRatios);
-    sourceLabel='2027 planning estimate - 1.45-1.55M candidates'
-   }else{
-    const entered=Number($('#jee-rank').value);
-    if(!Number.isInteger(entered)||entered<1)throw Error('Enter a positive whole-number rank.');
-    if(category==='OPEN'){air=entered;catRank=entered;sourceLabel='known AIR'}
-    else{
-     catRank=entered;
-     if(type==='advanced'){sourceLabel='known JEE Advanced category rank; AIR not inferred'}
-     else{const factor=n(data.categoryRankRatios?.[category]??categoryRankFactor[category]??1);air=Math.round(entered/(factor||1));sourceLabel='known category rank; AIR back-calculated with approximate category ratio'}
-    }
-   }
-   state.air=air;state.rank=category==='OPEN'?air:catRank;state.categoryRank=catRank;
-   const wants=[...$$('input[name="jee-branch"]:checked')].map(x=>x.value),pwd=$('#jee-pwd').checked,gender=$('#jee-gender').value,specialQuotaState={GO:'Goa',JK:'Jammu and Kashmir',LA:'Ladakh'};
-   const rows=data.records.filter(r=>{
-    const isIit=r.instituteType==='IIT',rowQuota=String(r.quota||'').toUpperCase();
-    if(type==='advanced'?(!isIit||rowQuota!=='AI'):isIit)return false;
-    const rowcat=String(r.category||'').toUpperCase();
-    if(pwd?!rowcat.includes('PWD'):rowcat.includes('PWD'))return false;
-    if(!matchCategory(rowcat,category)||r.gender!==gender)return false;
-    if(wants.length&&!wants.includes(r.branch))return false;
-    const stateName=r.collegeState||stateFor(r.college);
-    if(type==='main'&&rowQuota==='HS'&&(!home||stateName!==home))return false;
-    if(type==='main'&&rowQuota==='OS'&&stateName===home&&home)return false;
-    if(type==='main'&&['HS','OS'].includes(rowQuota)&&!home&&rowQuota==='HS')return false;
-    if(type==='main'&&specialQuotaState[rowQuota]&&home!==specialQuotaState[rowQuota])return false;
-    const close=n(r.closingRank);
-    if(!close)return false;
-    const chance=r.isPreparatory?'Reference only':chanceFor(state.rank,close);
-    if(chance==='Outside range')return false;
-    r.chance=chance;r._distance=r.isPreparatory?Infinity:Math.abs(state.rank-close);r._id=makeId(prefix,r);r.year=r.year||2025;
-    return true
-   });
-   state.rows=rows.map(r=>attachSearch(r,prefix));state.byId=new Map(state.rows.map(r=>[makeId(prefix,r),r]));
-   const result=draw(),airSummary=type==='advanced'?(air===null?'—':rankfmt(air)):(percentile===null?'—':Number(percentile).toFixed(4)),airLabel=type==='advanced'?'EXPECTED AIR':'PERCENTILE',airSub=type==='advanced'?(imode==='air'?sourceLabel:`${sourceLabel} · estimate`):'marks curve is an estimate',airRangeLabel=imode==='air'?(type==='advanced'&&category!=='OPEN'?'Entered category rank':category==='OPEN'?'Entered AIR':'Approx. AIR'):'Estimated AIR range',airRangeValue=airRange?`${rankfmt(airRange.low)}-${rankfmt(airRange.high)}`:rankfmt(imode==='air'&&type==='advanced'&&category!=='OPEN'?catRank:air),categorySub=category==='OPEN'?'same as CRL':type==='advanced'?(imode==='air'?'entered category rank':'estimated from category-rank ratio'):'ratio-based planning estimate';
-   $('#jee-stats').innerHTML=[stat(airLabel,airSummary,airSub),stat(airRangeLabel,airRangeValue,airRange?'planning estimate - not official':sourceLabel),stat('Category rank',rankfmt(catRank),categorySub),stat('Eligible colleges',result.eligibleCollegeTotal.toLocaleString(),'within 20% of matched cutoff')].join('');
-   twoStep.complete()
-  }catch(err){$('#jee-stats').innerHTML='';status($('#jee-result-note'),err.message)}
- })
- setupRankTrajectory(prefix,form,()=>jeeTrajectoryModel(marksData,data));
+ marks.addEventListener('change',()=>{
+  const value=n(marks.value);
+  if(exam.value==='main'&&value!==null)marks.value=String(Math.max(0,Math.min(300,value)));
+ });
+ exam.addEventListener('change',updateForm);mode.addEventListener('change',updateForm);basis.addEventListener('change',updateForm);
+ form.addEventListener('reset',()=>setTimeout(updateForm,0));updateForm();
+ function draw(){
+  const result=renderTable(prefix,state,rows=>renderCollegeCards(prefix,state,rows));
+  status($('#jee-result-note'),result.total.toLocaleString()+' course rows across '+result.eligibleCollegeTotal.toLocaleString()+' comparable colleges. OPEN uses CRL; reserved seats use the matching category rank. JEE Main PwD rows use a high-variance model when selected; enter official ranks when available.');
+  return result;
+ }
+ setupSearchAndFilters(prefix,state,draw);initChoices(prefix,state);bindProfileInvalidation(form,state,twoStep);
+ form.addEventListener('submit',event=>{
+  event.preventDefault();twoStep.reset();
+  const profile=jeeProfile();if(profile.error){profileError(prefix,profile.error);return;}
+  if(profile.exam==='main'&&!home.value){profileError(prefix,'Choose your Class XII state code of eligibility.');return;}
+  state.rank=profile.air;state.air=profile.air;state.categoryRank=profile.catRank;
+  const branches=$$('input[name="jee-branch"]:checked').map(el=>el.value),female=$('#jee-gender').value.startsWith('Female');
+  state.rows=dedupeJeeSeatRows(data.records.flatMap(record=>{
+   if(!jeeQuotaMatches(record,profile.exam,home.value)||!jeePoolMatches(record.gender,female))return[];
+   if(branches.length&&!branches.includes(record.branch))return[];
+   const comparisonRange=jeeRowRank(record,profile),comparison=comparisonRange?.avgRank,closing=n(record.closingRank);if(!comparisonRange||closing===null||closing<1)return[];
+   const optimisticReachable=comparisonRange.minRank<=closing,chance=record.isPreparatory?'Reference only':chanceFor(comparison,closing);if(chance==='Outside range'&&!optimisticReachable)return[];
+   const row={...record,chance,_comparisonRank:comparison,_comparisonRange:comparisonRange,_optimisticReachable:optimisticReachable&&comparison>closing,_distance:comparison===null||record.isPreparatory?Infinity:Math.abs(comparison-closing),rankBasis:String(record.category).toUpperCase().includes('PWD')?'Category-PwD rank':String(record.category).toUpperCase().startsWith('OPEN')?'CRL':'Category rank'};
+   return[attachSearch(row,prefix)];
+  }),profile.category);
+  state.byId=new Map(state.rows.map(row=>[makeId(prefix,row),row]));const result=draw();
+  $('#jee-stats').innerHTML=stat('Eligible colleges',result.eligibleCollegeTotal.toLocaleString(),'average rank within 20% or optimistic range reaches cutoff; reference-only rows excluded');
+  twoStep.complete();
+ });
+ setupRankTrajectory(prefix,form,jeeTrajectoryModel);
 }
-
-function interpolateAir(score,table){const x=table?.find(r=>r.score===Math.round(score));return x||table?.find(r=>r.score===score)||null}
-async function initNeet(){const prefix='neet',form=$('#neet-form');if(!form)return;const state={rows:[],byId:new Map(),rank:null};let data;try{data=await load('neet-cutoffs.json')}catch(e){status($('#neet-result-note'),e.message);return}
+async function initNeet(){
+ const prefix='neet',form=$('#neet-form');if(!form)return;
+ const state={rows:[],byId:new Map(),rank:null};let data;
+ try{data=await load('neet-cutoffs.json');}catch(error){status($('#neet-result-note'),error.message);return;}
  syncNeetChoices(data.records);
- const mode=$('#neet-input-mode'),scoreTable=data.scoreToRank||data.scoreAir;toggleInputs(mode,{'.neet-marks-field':['marks'],'.neet-rank-field':['rank']});const twoStep=setupTwoStep(prefix,form,mode,['rank']);
- form.addEventListener('reset',()=>setTimeout(()=>{mode.dispatchEvent(new Event('change'));$('#neet-search').value='';$('#neet-max-fee').value='';$('#neet-sort').value='rank';$$('#neet-result-panel [data-chance-filter]').forEach(b=>b.classList.toggle('active',b.dataset.chanceFilter==='all'));state.rows=[];state.byId.clear()},0));
- function draw(){const result=renderTable(prefix,state,rows=>renderCollegeCards(prefix,state,rows));status($('#neet-result-note'),`${result.collegeTotal.toLocaleString()} colleges match your planning scenario${result.total>result.shown?` · showing first ${result.shown} options; narrow your search for more`:''}. Projected ranks do not establish admission eligibility.`);return result}
- setupSearchAndFilters(prefix,state,draw);initChoices(prefix,state);
- form.addEventListener('submit',e=>{e.preventDefault();twoStep.reset();const inputMode=mode.value,category=$('#neet-category').value,stateName=$('#neet-state').value,quota=$('#neet-quota').value,course=$('#neet-course').value;let rank=null,score=null,airRange='',rankRange=null;
- if(quota==='SQ'&&!stateName){status($('#neet-result-note'),'Choose your domicile state to see state-quota scenarios.');$('#neet-stats').innerHTML=stat('Domicile needed','Choose a state','State-quota options depend on domicile eligibility.');return}
- if(inputMode==='marks'){score=n($('#neet-score').value);const point=score===null?null:interpolateAir(score,scoreTable);if(!point||point.airEstimate==null){state.rank=null;state.rows=[];state.byId.clear();draw();$('#neet-stats').innerHTML=[stat('Score',score===null?'Enter a score':`${score}/720`),stat('Estimated AIR','Unavailable','enter a supported score or a known AIR'),stat('Category rank','Not inferred','compare AIR only'),stat('Matching colleges','0')].join('');return}const scenarioRank=(baseRank,pool)=>Math.max(1,Math.round(baseRank*pool/NEET_2025_APPEARED));rankRange={low:scenarioRank(point.airLow,2300000),high:scenarioRank(point.airHigh,2500000),estimate:scenarioRank(point.airEstimate,2400000)};rank=rankRange.estimate;airRange='2025 score bands scaled to a 2.3–2.5 million candidate scenario; not official'}else{rank=n($('#neet-rank').value);if(!Number.isInteger(rank)||rank<1){$('#neet-stats').innerHTML=stat('Invalid AIR','Enter a positive whole rank');return}}state.rank=rank;
- const rows=flattenNeetCutoffs(data.records).filter(r=>{if(r.available===false||r.category!==category||r.rankBasis!=='NEET All India Rank'||n(r.closingRank)===null)return false;if(course==='BDS'&&r.course!=='BDS')return false;if((course==='Govt MBBS'||course==='Deemed/Private')&&r.course!=='MBBS')return false;if(course==='Govt MBBS'&&!['Govt MBBS','AIIMS / Central Govt'].includes(r.collegeType))return false;if(course==='Deemed/Private'&&r.collegeType!=='Deemed / Private')return false;if(quota!=='all'&&r.counsellingQuota!==quota)return false;if(r.counsellingQuota==='SQ'&&(!stateName||r.state!==stateName))return false;r.chance=chanceFor(rank,r.closingRank);r._distance=Math.abs(rank-Number(r.closingRank));r._id=makeId(prefix,r);return r.chance!=='Outside range'}).map(r=>attachSearch(r,prefix));state.rows=rows;state.byId=new Map(rows.map(r=>[makeId(prefix,r),r]));const result=draw();$('#neet-stats').innerHTML=[stat('Score',score==null?'Known AIR':`${score}/720`,airRange),stat(inputMode==='marks'?'Estimated AIR range':'Entered AIR',rankRange?`${rankfmt(rankRange.low)}–${rankfmt(rankRange.high)}`:rankfmt(rank),'2027 planning scenarios'),stat('Category rank','Not inferred','AIR is used for all comparisons'),stat('Matching colleges',result.eligibleCollegeTotal.toLocaleString(),'within 20% of the projected closing AIR')].join('');twoStep.complete()});
- setupRankTrajectory(prefix,form,()=>neetTrajectoryModel(scoreTable));
+ const allRows=flattenNeetCutoffs(data.records),mode=$('#neet-input-mode'),twoStep=setupTwoStep(prefix,form,mode,['rank']);
+ toggleInputs(mode,{'.neet-marks-field':['marks'],'.neet-rank-field':['rank']});$('#neet-score').step='1';
+ function draw(){const result=renderTable(prefix,state,rows=>renderCollegeCards(prefix,state,rows));status($('#neet-result-note'),result.collegeTotal.toLocaleString()+' colleges match the average AIR; optimistic rank-bound matches are marked. Category/state filters select seat rows; they do not rescale AIR.');return result;}
+ setupSearchAndFilters(prefix,state,draw);initChoices(prefix,state);bindProfileInvalidation(form,state,twoStep);
+ form.addEventListener('reset',()=>setTimeout(()=>{mode.dispatchEvent(new Event('change'));$('#neet-search').value='';$('#neet-max-fee').value='';$('#neet-sort').value='rank';$$('#neet-result-panel [data-chance-filter]').forEach(button=>button.classList.toggle('active',button.dataset.chanceFilter==='all'));},0));
+ form.addEventListener('submit',event=>{
+  event.preventDefault();twoStep.reset();const profile=neetProfile(),category=$('#neet-category').value,stateName=$('#neet-state').value,quota=$('#neet-quota').value,course=$('#neet-course').value;
+  if(profile.error){profileError(prefix,profile.error);return;}
+  if(quota==='SQ'&&!stateName){profileError(prefix,'Choose your domicile state to see state-quota scenarios.');return;}
+  state.rank=profile.rank;
+  state.rows=allRows.flatMap(record=>{
+   if(record.available===false||!['UR',category].includes(record.category)||record.rankBasis!=='NEET All India Rank'||n(record.closingRank)===null)return[];
+   if(course==='BDS'&&record.course!=='BDS')return[];
+   if(['Govt MBBS','Deemed/Private'].includes(course)&&record.course!=='MBBS')return[];
+   if(course==='Govt MBBS'&&!['Govt MBBS','AIIMS / Central Govt'].includes(record.collegeType))return[];
+   if(course==='Deemed/Private'&&record.collegeType!=='Deemed / Private')return[];
+   if(quota!=='all'&&record.counsellingQuota!==quota)return[];
+   if(record.counsellingQuota==='SQ'&&(!stateName||normalizeState(record.state)!==normalizeState(stateName)))return[];
+   const closing=Number(record.closingRank),optimisticReachable=profile.rankRange.minRank<=closing,chance=chanceFor(profile.rank,closing);if(chance==='Outside range'&&!optimisticReachable)return[];
+   return[attachSearch({...record,chance,_optimisticReachable:optimisticReachable&&profile.rank>closing,_comparisonRank:profile.rank,_comparisonRange:profile.rankRange,_distance:Math.abs(profile.rank-closing)},prefix)];
+  });
+  state.byId=new Map(state.rows.map(row=>[makeId(prefix,row),row]));const result=draw();
+  $('#neet-stats').innerHTML=stat('Matching colleges',result.eligibleCollegeTotal.toLocaleString(),'UR/open + selected category; AIR comparison');
+  twoStep.complete();
+ });
+ setupRankTrajectory(prefix,form,neetTrajectoryModel);
 }
-
-function kcetCategoryMatch(actual,wanted,rural,kannada,exam){const a=String(actual||'').toUpperCase();if(exam==='COMEDK')return wanted==='KKR'?a.includes('KKR'):a==='GM';if(a===wanted)return true;if(wanted==='GM')return(rural&&a==='GMR')||(kannada&&a==='GMK');const stem=wanted.slice(0,-1);if(rural&&a===`${stem}R`)return true;if(kannada&&a===`${stem}K`)return true;return false}
-async function initKcet(){const prefix='kcet',form=$('#kcet-form');if(!form)return;const state={rows:[],byId:new Map(),rank:null,score:null};let data;try{data=await load('kcet-cutoffs.json')}catch(e){status($('#kcet-result-note'),e.message);return}
- const mode=$('#kcet-input-mode'),exam=$('#kcet-exam'),category=$('#kcet-category'),twoStep=setupTwoStep(prefix,form,mode,['rank']),hasComedkKkr=data.comedk.some(r=>String(r.category||'').toUpperCase().includes('KKR')),kkrOption=$('#kcet-category option[value="KKR"]'),comedkNote=$('#kcet-comedk-data-note');if(kkrOption)kkrOption.disabled=!hasComedkKkr;function toggle(){const composite=mode.value==='composite'&&exam.value==='KCET';$$('.kcet-composite-field').forEach(x=>x.hidden=!composite);$$('.kcet-rank-field').forEach(x=>x.hidden=mode.value!=='rank'||(exam.value==='COMEDK'&&mode.value!=='rank'));if(comedkNote){comedkNote.hidden=exam.value!=='COMEDK'||hasComedkKkr;if(!comedkNote.hidden)comedkNote.textContent='COMEDK KKR closing-rank data is unavailable; only published GM cutoffs are shown.'}if(exam.value==='COMEDK'&&mode.value==='composite'){mode.value='rank';toggle()}twoStep.reset()}mode.addEventListener('change',toggle);exam.addEventListener('change',()=>{if(exam.value==='COMEDK'&&!hasComedkKkr&&category.value==='KKR')category.value='GM';toggle()});toggle();
- function draw(){const result=renderTable(prefix,state,rows=>renderCollegeCards(prefix,state,rows));status($('#kcet-result-note'),`${result.total.toLocaleString()} matching course rows across ${result.collegeTotal.toLocaleString()} colleges${result.total>result.shown?` - showing first ${result.shown}`:''}. Chances are rank-based heuristics; placement figures come from the supplied college list.`);return result}
- setupSearchAndFilters(prefix,state,draw);initChoices(prefix,state);
- form.addEventListener('submit',e=>{e.preventDefault();twoStep.reset();const examType=exam.value,modeType=mode.value,category=$('#kcet-category').value,board=+$('#kcet-board').value,marks=+$('#kcet-marks').value;let rank,rankRange=null;if(modeType==='rank')rank=+$('#kcet-rank').value;else{if(!Number.isFinite(board)||board<0||board>100||!Number.isFinite(marks)||marks<0||marks>180){status($('#kcet-result-note'),'Enter valid board PCM (0-100%) and KCET marks (0-180).');return}const composite=(board+(marks/180*100))/2;rank=Math.max(1,Math.round(350000*Math.pow(Math.max(0,1-composite/100),2.05)));rankRange={low:Math.max(1,Math.floor(rank*.85)),high:Math.ceil(rank*1.15)};state.score=composite}if(!rank){status($('#kcet-result-note'),'Enter a valid rank or both composite inputs.');return}state.rank=rank;const branches=$$('input[name="kcet-branch"]:checked').map(x=>x.value),rural=$('#kcet-rural').checked,kannada=$('#kcet-kannada').checked,hk=$('#kcet-hk').checked;let sourceRows=examType==='KCET'?data.kea:data.comedk; const rows=sourceRows.filter(r=>{if(examType==='KCET'&&((hk&&r.quota!=='HK')||(!hk&&r.quota==='HK')))return false;if(!kcetCategoryMatch(r.category,category,rural,kannada,examType))return false;if(branches.length&&!branches.includes(r.branch))return false;const close=n(r.closingRank);if(!close)return false;r.exam=examType;r.chance=chanceFor(rank,close);r._distance=Math.abs(rank-close);r.year=r.year||2025;r._id=makeId(prefix,r);return r.chance!=='Outside range'}).map(r=>attachSearch(r,prefix));state.rows=rows;state.byId=new Map(rows.map(r=>[makeId(prefix,r),r]));const result=draw();$('#kcet-stats').innerHTML=[stat('Composite score',modeType==='rank'?'Known rank':`${state.score.toFixed(2)}%`,'50% board PCM + 50% KCET marks'),stat(modeType==='rank'?'Known rank':'Estimated rank range',rankRange?`${rankfmt(rankRange.low)}-${rankfmt(rankRange.high)}`:rankfmt(rank),modeType==='rank'?'known rank':'broad KCET heuristic - approx. 15% planning band'),stat('Category rank',category==='GM'?rankfmt(rank):'Estimate only',category==='GM'?'GM rank basis':'category cutoffs remain source ranks'),stat('Eligible colleges',result.eligibleCollegeTotal.toLocaleString(),'within 20% of matched closing rank')].join('');twoStep.complete()});
+function kcetCategoryMatch(actual,wanted,rural,kannada,exam){
+ const a=String(actual||'').toUpperCase();
+ if(exam==='COMEDK')return a==='GM'||(wanted==='KKR'&&a.includes('KKR'));
+ if(a==='GM'||a===wanted)return true;
+ const allowed=new Set(['GM',wanted]);
+ for(const base of ['GM',wanted]){
+  const stem=base==='GM'?'GM':base.slice(0,-1);
+  if(rural)allowed.add(stem+'R');if(kannada)allowed.add(stem+'K');
+ }
+ return allowed.has(a);
+}
+async function initKcet(){
+ const prefix='kcet',form=$('#kcet-form');if(!form)return;const state={rows:[],byId:new Map(),rank:null};let data;
+ try{data=await load('kcet-cutoffs.json');}catch(error){status($('#kcet-result-note'),error.message);return;}
+ const exam=$('#kcet-exam'),mode=$('#kcet-input-mode'),category=$('#kcet-category'),twoStep=setupTwoStep(prefix,form,mode,['rank']);
+ const hasKkr=data.comedk.some(row=>String(row.category||'').toUpperCase().includes('KKR'));
+ function updateForm(){
+  const comedk=exam.value==='COMEDK',estimate=mode.value!=='rank';
+  $('.kcet-board-field').hidden=comedk||!estimate;$('.kcet-marks-field').hidden=!estimate;$('.kcet-rank-field').hidden=estimate;
+  $('#kcet-board').disabled=comedk||!estimate;$('#kcet-marks').disabled=!estimate;$('#kcet-rank').disabled=estimate;$('#kcet-marks').step='1';
+  $('#kcet-marks-label').textContent=(comedk?'COMEDK':'KCET')+' score (out of 180)';
+  mode.querySelector('[value="composite"]').textContent=comedk?'Expected COMEDK marks':'KCET + board PCM composite';
+  for(const option of category.options){option.disabled=comedk?!['GM','KKR'].includes(option.value)||(option.value==='KKR'&&!hasKkr):option.value==='KKR';}
+  if(category.selectedOptions[0]?.disabled)category.value='GM';
+  for(const id of ['kcet-hk','kcet-rural','kcet-kannada'])$('#'+id).disabled=comedk;
+  $('#kcet-hk').closest('fieldset').hidden=comedk;
+  const note=$('#kcet-comedk-data-note');note.hidden=!comedk||hasKkr;note.textContent='Published KKR cutoffs are unavailable in this dataset; only GM seat rows can be compared.';
+ }
+ exam.addEventListener('change',updateForm);mode.addEventListener('change',updateForm);form.addEventListener('reset',()=>setTimeout(updateForm,0));updateForm();
+ function draw(){const result=renderTable(prefix,state,rows=>renderCollegeCards(prefix,state,rows));status($('#kcet-result-note'),result.total.toLocaleString()+' course rows across '+result.eligibleCollegeTotal.toLocaleString()+' colleges. Matches use the average exam rank; optimistic rank-bound matches are marked. Category and regional eligibility select seat rows without changing rank.');return result;}
+ setupSearchAndFilters(prefix,state,draw);initChoices(prefix,state);bindProfileInvalidation(form,state,twoStep);
+ form.addEventListener('submit',event=>{
+  event.preventDefault();twoStep.reset();const profile=kcetProfile();if(profile.error){profileError(prefix,profile.error);return;}
+  state.rank=profile.rank;
+  const wants=$$('input[name="kcet-branch"]:checked').map(el=>el.value),rural=$('#kcet-rural').checked,kannada=$('#kcet-kannada').checked,hk=$('#kcet-hk').checked;
+  state.rows=(profile.exam==='KCET'?data.kea:data.comedk).flatMap(record=>{
+   if(profile.exam==='KCET'&&record.quota==='HK'&&!hk)return[];
+   if(!kcetCategoryMatch(record.category,category.value,rural,kannada,profile.exam))return[];
+   if(wants.length&&!wants.includes(record.branch))return[];
+   const closing=n(record.closingRank);if(!closing||closing<1)return[];
+   const optimisticReachable=profile.rankRange.minRank<=closing,chance=chanceFor(profile.rank,closing);if(chance==='Outside range'&&!optimisticReachable)return[];
+   return[attachSearch({...record,exam:profile.exam,chance,_optimisticReachable:optimisticReachable&&profile.rank>closing,_comparisonRank:profile.rank,_comparisonRange:profile.rankRange,_distance:Math.abs(profile.rank-closing)},prefix)];
+  });
+  state.byId=new Map(state.rows.map(row=>[makeId(prefix,row),row]));const result=draw();
+  $('#kcet-stats').innerHTML=stat('Eligible colleges',result.eligibleCollegeTotal.toLocaleString(),'general + eligible category/regional seats');
+  twoStep.complete();
+ });
  setupRankTrajectory(prefix,form,kcetTrajectoryModel);
 }
 

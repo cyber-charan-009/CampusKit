@@ -814,31 +814,59 @@ def build_neet() -> dict[str, Any]:
 
 
 def build_jee_marks() -> dict[str, Any]:
-    # NTA explains percentile normalization but does not release a definitive marks-to-percentile table.
-    # 2025 observed 99-percentile anchors span about 148–203 by shift; values below interpolate a
-    # published expert-analysis curve and remain explicitly estimates, never official NTA outcomes.
-    anchors = {
-        "tough": [(0, 0), (40, 55), (70, 70), (90, 80), (100, 85), (120, 90), (140, 96), (148, 99), (180, 99.7), (220, 99.95), (260, 99.99), (300, 100)],
-        "moderate": [(0, 0), (40, 50), (70, 65), (90, 75), (110, 85), (130, 92), (155, 97), (175, 99), (200, 99.6), (240, 99.95), (270, 99.99), (300, 100)],
-        "easy": [(0, 0), (40, 45), (70, 60), (90, 70), (120, 82), (145, 90), (165, 95), (185, 98), (203, 99), (230, 99.7), (265, 99.97), (300, 100)],
+    path = DATA / "jee-marks-percentile.json"
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise RuntimeError(f"Cannot rebuild JEE marks curves without valid source arrays in {path}.") from error
+    expected = {"easy", "moderate", "tough"}
+    if not isinstance(payload, dict) or set(payload) != expected:
+        raise ValueError("JEE marks data must contain only easy, moderate, and tough percentile-pair arrays.")
+    for difficulty in expected:
+        curve = payload[difficulty]
+        if not isinstance(curve, list) or len(curve) != 301:
+            raise ValueError(f"{difficulty} JEE curve must contain one pair for every integer mark from 0 to 300.")
+        previous = None
+        for mark, pair in enumerate(curve):
+            if (
+                not isinstance(pair, list)
+                or len(pair) != 2
+                or any(not isinstance(value, (int, float)) or value != value or not 0 <= value <= 100 for value in pair)
+                or (previous is not None and not (pair[0] > previous[0] and pair[1] > previous[1]))
+            ):
+                raise ValueError(f"Invalid or non-monotone {difficulty} percentile pair at mark {mark}.")
+            previous = pair
+    for mark in range(301):
+        if not (
+            payload["easy"][mark][0] < payload["moderate"][mark][0] < payload["tough"][mark][0]
+            and payload["easy"][mark][1] < payload["moderate"][mark][1] < payload["tough"][mark][1]
+        ):
+            raise ValueError(f"JEE shift curves are not separated at mark {mark}.")
+    references = [
+        {"name": "NTA 2026 final result and candidate counts", "url": "http://nta.ac.in/Download/Notice/Notice_20260420194021.pdf"},
+        {"name": "Shiksha 2026 unique candidate statistics", "url": "https://www.shiksha.com/news/engineering-jee-main-2026-result-statistics-15-38-468-lakh-unique-candidates-appeared-across-both-sessions-blogId-227505"},
+        {"name": "JEEInfo 2026 marks-percentile tracker", "url": "https://www.jeeinfo.in/jee-main/marks-vs-percentile/"},
+        {"name": "Competishun 2026 shift analysis", "url": "https://competishun.com/jee-main-2026-final-cutoff-marks-vs-percentile-shift-wise-analysis/"},
+        {"name": "Careers360 2026 marks-percentile analysis", "url": "https://engineering.careers360.com/articles/jee-mains-2026-marks-vs-percentile"},
+        {"name": "College Pravesh 2026 rank-percentile and category examples", "url": "https://www.collegepravesh.com/insights/jee-main-2026-rank-vs-percentile/"},
+        {"name": "Allen 2026 shift-paper analysis", "url": "https://news.allen.in/jee-main-2026-session-1-shift-wise-analysis-cut-off-to-decline/"},
+        {"name": "Resonance 2026 NTA percentile explanation", "url": "https://blog.resonance.ac.in/2026/02/10/581/"},
+        {"name": "MathonGo 2026 score calculator (response-sheet scores)", "url": "https://jee-main-score-calculator.mathongo.com/"},
+    ]
+    diagnostics["sources"]["jeeMarks"] = {
+        "reference": references[2]["url"],
+        "references": references,
+        "nta": "https://jeemain.nta.nic.in/",
+        "reported2026UniqueCandidates": 1538468,
+        "reported2026PwBDAppeared": 4800,
+        "candidatePool": 1615000,
+        "candidatePoolRange": {"minimum": 1580000, "maximum": 1650000},
+        "candidatePoolScenarios": {"low": 1580000, "mid": 1615000, "high": 1650000},
+        "pointsPerCurve": 301,
+        "curveFormat": "Integer marks 0 to 300 with [minimumPercentile, maximumPercentile] pairs for Easy, Moderate, and Tough 2026 shift scenarios.",
+        "categoryRankEvidence": "Public 2026 scorecard examples partially anchor EWS and OBC-NCL estimates; no official full-spectrum CRL-to-category or CRL-to-PwBD crosswalk was found. Other curves and 2027 pools are explicitly modeled planning estimates.",
+        "note": "NTA reports 1,538,468 unique candidates in 2026 and explains percentile normalization, but does not publish deterministic marks-to-percentile or full CRL-to-category/PwBD conversion tables. 2027 turnout is unknown; 1,615,000 is a planning midpoint within the 1,580,000 to 1,650,000 envelope. Integer percentile arrays are tracker-informed estimates, not official NTA mappings.",
     }
-    curves = {}
-    pool = 1475103
-    for difficulty, points in anchors.items():
-        curve = []
-        for marks in range(0, 301):
-            for i in range(len(points) - 1):
-                x0, y0 = points[i]; x1, y1 = points[i + 1]
-                if x0 <= marks <= x1:
-                    percentile = y0 + (marks - x0) * (y1 - y0) / (x1 - x0)
-                    break
-            else:
-                percentile = 100
-            curve.append({"marks": marks, "percentile": round(percentile, 5), "estimatedAIR": max(1, round(pool * (100 - percentile) / 100))})
-        curves[difficulty] = curve
-    payload = {"meta": {"dataset": "JEE Main 2025 marks-to-percentile planning curves", "updated": date.today().isoformat(), "source": "2025 shift-wise public post-exam analysis; NTA normalization definition", "notice": "NTA does not publish deterministic raw marks-to-percentile conversion tables. These difficulty curves are estimates. Estimated AIR assumes 1,475,103 unique candidates (2025 scale) and must be treated as a range, not a result."}, "candidatePool": pool, "categoryRankRatios": {"OPEN": 1.0, "EWS": 0.1, "OBC-NCL": 0.27, "SC": 0.15, "ST": 0.075}, "curves": curves}
-    jee_reference = "https://www.jeeinfo.in/jee-main/marks-vs-percentile-2025/"
-    diagnostics["sources"]["jeeMarks"] = {"reference": jee_reference, "nta": "https://jeemain.nta.nic.in/", "candidatePool": pool, "pointsPerCurve": 301, "note": "Interpolated expert-analysis anchors; not official NTA score mapping."}
     return payload
 
 
