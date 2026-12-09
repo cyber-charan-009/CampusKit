@@ -302,20 +302,32 @@ function jeeQuotaMatches(record,exam,home){
  return regional[quota]?wanted===normalizeState(regional[quota]):false;
 }
 function jeePoolMatches(pool,femaleEligible){const value=String(pool||'').toLowerCase();return value==='gender-neutral'||(femaleEligible&&value.startsWith('female'));}
+function jeeSeatType(value){
+ const label=String(value??'').trim().toUpperCase();
+ const match=/^(OPEN|EWS|OBC-NCL|SC|ST)(\s*-\s*PWD|\s*\(\s*PWD\s*\))?$/.exec(label);
+ return match?match[1]+(match[2]?'-PwD':''):null;
+}
 function jeeCategoryBase(value){
- const row=String(value||'').toUpperCase();
- return row.startsWith('OBC')?'OBC-NCL':row.startsWith('EWS')?'EWS':row.startsWith('SC')?'SC':row.startsWith('ST')?'ST':row.startsWith('OPEN')?'OPEN':null;
+ return jeeSeatType(value)?.replace(/-PwD$/,'')??null;
+}
+function jeeRankBasisLabel(seatType){
+ if(seatType==='OPEN')return 'CRL';
+ if(seatType==='OPEN-PwD')return 'CRL-PwD rank';
+ return seatType+' rank';
+}
+function jeeKnownRankBasis(seatType,requested){
+ if(seatType.endsWith('-PwD'))return 'pwd';
+ return seatType==='OPEN'||requested==='air'?'air':'category';
 }
 function jeeRowRank(record,profile){
- const row=String(record.category||'').toUpperCase(),pwd=row.includes('PWD'),base=jeeCategoryBase(row);
- if(!base||!['OPEN',profile.category].includes(base))return undefined;
- if(pwd){
-  if(!profile.pwd)return undefined;
-  if(base===profile.category)return profile.pwdRange;
-  if(base==='OPEN'&&profile.category!=='OPEN')return profile.openPwdRange;
-  return undefined;
- }
- return base==='OPEN'?profile.airRange:profile.catRange;
+ const list=jeeSeatType(record.category);
+ if(!list)return undefined;
+ if(list==='OPEN-PwD')return profile.pwd?profile.openPwdRange:undefined;
+ if(profile.pwd&&list===profile.seatType)return profile.pwdRange;
+ if(profile.seatType==='OPEN-PwD')return undefined;
+ if(list==='OPEN')return profile.airRange;
+ if(list===profile.category)return profile.catRange;
+ return undefined;
 }
 // END CONTINUOUS SCORE ENGINE
 const NEET_CUTOFF_LABEL='2027 Projected Cutoff';
@@ -426,51 +438,66 @@ function setupRankTrajectory(prefix,form,getModel){
 }
 
 function jeeProfile(){
- const exam=$('#jee-exam').value,inputKind=$('#jee-input-mode').value,category=$('#jee-category').value,difficulty=$('#jee-shift').value,pwd=$('#jee-pwd').checked,basis=$('#jee-rank-basis')?.value||'air';
- let air=null,airRange=null,catRank=null,catRange=null,pwdRank=null,pwdRange=null,openPwdRange=null,marks=null,percentile=null,error='',point=null;
+ const exam=$('#jee-exam').value,inputKind=$('#jee-input-mode').value,difficulty=$('#jee-shift').value;
+ const seatType=jeeSeatType($('#jee-category').value)??'OPEN';
+ const category=jeeCategoryBase(seatType),pwd=seatType.endsWith('-PwD');
+ const basis=jeeKnownRankBasis(seatType,$('#jee-rank-basis').value);
+ let air=null,airRange=null,catRange=null,pwdRange=null,openPwdRange=null,marks=null,percentile=null,error='',point=null;
  if(inputKind==='marks'){
-  marks=n($('#jee-marks').value);point=scoreEstimate(exam,marks,{difficulty});
+  marks=n($('#jee-marks').value);
+  point=scoreEstimate(exam,marks,{difficulty});
   if(!point)error='Enter marks from 0 to '+(exam==='advanced'?360:300)+'.';
   else{marks=point.marks;airRange=point.rankRange;air=airRange.avgRank;percentile=point.percentile;}
  }else if(inputKind==='percentile'){
-  percentile=n($('#jee-percentile').value);air=percentile===null?null:mainAir(percentile);airRange=air===null?null:mainAirRange(percentile,percentile);
+  percentile=n($('#jee-percentile').value);
+  air=percentile===null?null:mainAir(percentile);
+  airRange=air===null?null:mainAirRange(percentile,percentile);
   if(airRange)air=airRange.avgRank;
   if(exam!=='main'||air===null)error='Enter a JEE Main percentile from 0 to 100.';
  }else{
   const rank=validRank($('#jee-rank').value);
   if(rank===null)error='Enter a positive whole-number rank.';
-  else if(basis==='pwd'){pwdRank=rank;pwdRange=exactRankRange(rank);if(!pwd)error='Select the PwD seat option to compare a category-PwD rank.';}
-  else if(basis==='category'&&category!=='OPEN'){catRank=rank;catRange=exactRankRange(rank);}
+  else if(basis==='pwd'){
+   pwdRange=exactRankRange(rank);
+   if(seatType==='OPEN-PwD')openPwdRange=pwdRange;
+  }else if(basis==='category')catRange=exactRankRange(rank);
   else{air=rank;airRange=exactRankRange(rank);}
  }
- if(airRange&&(inputKind!=='air'||exam==='advanced')){catRange=categoryRankRange(airRange,category,exam);catRank=catRange?.avgRank??null;}
+ if(airRange&&(inputKind!=='air'||exam==='advanced'))catRange=categoryRankRange(airRange,category,exam);
  if(airRange&&exam==='main'&&inputKind!=='air'&&pwd){
   pwdRange=pwdRankRange(airRange,category);
-  openPwdRange=category==='OPEN'?pwdRange:pwdRankRange(airRange,'OPEN');
+  openPwdRange=seatType==='OPEN-PwD'?pwdRange:pwdRankRange(airRange,'OPEN');
  }
- return{exam,inputKind,category,difficulty,pwd,basis,air,airRange,catRank,catRange,pwdRank,pwdRange,openPwdRange,marks,percentile,point,error,rank:air,entered:inputKind==='air'&&basis==='air'};
+ return{exam,inputKind,seatType,category,difficulty,pwd,basis,air,airRange,catRank:catRange?.avgRank??null,catRange,pwdRange,openPwdRange,marks,percentile,point,error,rank:air,entered:inputKind==='air'&&basis==='air'};
 }
 function jeeTrajectoryModel(){
- const p=jeeProfile(),max=p.exam==='advanced'?360:300,evaluate=marks=>scoreEstimate(p.exam,marks,{difficulty:p.difficulty,allowFractional:true});
- const categoryOnly=p.inputKind==='air'&&p.air===null,rankBasis=p.pwdRank!==null?'category-PwD rank':'category rank';
- const note=p.error||(categoryOnly?'An entered '+rankBasis+' is not converted into AIR. The AIR curve has no personal marker for this input.':p.inputKind==='marks'?'Shift difficulty changes the score model; state, category and gender do not change AIR.':'The plotted mark is a model-equivalent score, not a recovered raw mark.');
- const categoryNote=p.category==='OPEN'?'same as CRL':p.inputKind==='air'&&p.basis==='category'?'entered category rank':p.inputKind==='air'&&p.exam==='main'?'known AIR mode does not infer category rank':p.exam==='advanced'?'2025 category score tables; no estimate below supported category anchors':'modeled category-rank estimate; verify official rank';
- const mainPercentileText=p.point && p.exam==='main'
-  ? p.point.lowPercentile.toFixed(4)+' – '+p.point.highPercentile.toFixed(4)
-  : p.percentile===null?'Known rank':p.percentile.toFixed(4);
- const selectedLabel=p.pwd?'Category-PwD rank':'Category rank';
- const selectedSub=p.pwdRank!==null?'official rank · exact input':p.pwd&&p.exam==='main'&&p.inputKind==='air'?'Known AIR mode does not infer a Category-PwD rank; enter the official rank to compare PwD rows.':p.pwd&&p.exam==='main'&&p.pwdRange?'High-variance planning estimate (small PwD pool); enter official PwD rank when available.':p.pwd&&p.pwdRange===null?'Marks and AIR alone cannot determine a category-PwD rank; enter the official rank to compare PwD rows.':categoryNote;
- const summary=[stat(p.exam==='main'?'Percentile':'Advanced marks',p.error?'—':p.exam==='main'?mainPercentileText:(p.marks===null?'Known rank':p.marks+'/360'),p.exam==='main'?(p.point?'Mid: '+p.percentile.toFixed(4)+' · ':'')+'2027 pool scenario: 1.58–1.65M (mid 1.615M)':'Historical difficulty scenario; subject qualification also applies'),stat(p.entered?'Entered AIR range':'Estimated AIR range',p.error?'—':rangeText(p.airRange),p.airRange?rangeAverageText(p.airRange)+(p.entered?' · exact known rank':' · modeled spread'):'AIR not inferred from entered category rank'),stat(p.pwdRank!==null?'Entered PwD rank':selectedLabel,rangeText(p.pwd?p.pwdRange:p.catRange),p.pwd?selectedSub:(p.catRange?rangeAverageText(p.catRange)+' · '+categoryNote:categoryOnly?'Enter an AIR to estimate category rank':categoryNote))];
- if(p.exam==='main'&&p.inputKind!=='air'){
-  summary[1]=stat('Estimated CRL (AIR) range',p.error?'—':rangeText(p.airRange),
-   p.airRange?rangeAverageText(p.airRange)+' · used for OPEN seats':'Used for OPEN seats');
-  const categoryHelp=p.category==='OPEN'?'Same as CRL':
-   !mainCategoryRankModels?'Category model unavailable; official rank still works.':
-   (p.catRange?'Mid: '+rankfmt(p.catRange.avgRank)+' · ':'')+'2025–2026 non-linear density, anchored to NTA participation. Use your official category rank when available.';
-  summary[2]=stat(p.category==='OPEN'?'Category rank':p.category+' rank range',
-   p.error?'—':rangeText(p.catRange),categoryHelp);
-  if(p.pwd)summary.push(stat((p.category==='OPEN'?'CRL':p.category)+'-PwD rank range',
-   p.error?'—':rangeText(p.pwdRange),p.pwdRange?'Mid: '+rankfmt(p.pwdRange.avgRank)+' · wide band; subgroup participation is modeled. Use your official PwD rank.':'Use your official PwD rank.'));
+ const p=jeeProfile(),main=p.exam==='main',max=main?300:360;
+ const evaluate=marks=>scoreEstimate(p.exam,marks,{difficulty:p.difficulty,allowFractional:true});
+ const categoryOnly=p.inputKind==='air'&&p.basis!=='air',rankBasis=jeeRankBasisLabel(p.seatType);
+ const note=p.error||(categoryOnly?'An entered '+rankBasis+' is not converted into AIR.':p.inputKind==='marks'?'Shift difficulty changes the score model; state, category and gender do not change AIR.':'The plotted mark is a model-equivalent score, not a recovered raw mark.');
+ const percentileText=p.point&&main?p.point.lowPercentile.toFixed(4)+' – '+p.point.highPercentile.toFixed(4):
+  p.percentile===null?'Known rank':p.percentile.toFixed(4);
+ const scoreText=main?percentileText:p.marks===null?'Known rank':p.marks+'/360';
+ const scoreHelp=main?(p.point?'Mid: '+p.percentile.toFixed(4)+' · ':'')+'2027 pool scenario: 1.58–1.65M (mid 1.615M)':
+  'Historical difficulty scenario; subject qualification also applies';
+ const crlLabel=p.entered?'Entered CRL (AIR)':categoryOnly?'CRL (AIR) range':'Estimated CRL (AIR) range';
+ const crlHelp=categoryOnly?'The entered rank applies only to its selected list.':
+  p.seatType==='OPEN-PwD'?'Shown for reference · OPEN-PwD matches use CRL-PwD.':
+  p.entered?'Exact known rank · used for OPEN seats':p.airRange?rangeAverageText(p.airRange)+' · used for OPEN seats':'Used for OPEN seats';
+ const summary=[
+  stat(main?'Percentile':'Advanced marks',p.error?'—':scoreText,scoreHelp),
+  stat(crlLabel,p.error?'—':rangeText(p.airRange),crlHelp)
+ ];
+ if(p.seatType!=='OPEN'){
+  const activeRange=p.pwd?p.pwdRange:p.catRange;
+  let help;
+  if(categoryOnly)help='Exact input · used only for the '+rankBasis+' list.';
+  else if(p.pwd)help=main?'Wide planning band · use your official '+rankBasis+' when available.':'Enter your official '+rankBasis+'; Advanced marks do not estimate PwD ranks.';
+  else if(!main)help='2025 category score tables; estimates are limited to supported anchors.';
+  else if(p.entered)help='Known CRL uses OPEN rows only. Select Category rank to enter your reserved rank.';
+  else help=mainCategoryRankModels?'2025–2026 category density · use your official category rank when available.':'Category model unavailable; official rank still works.';
+  if(activeRange&&!categoryOnly)help='Mid: '+rankfmt(activeRange.avgRank)+' · '+help;
+  summary.push(stat(p.seatType+' rank range',p.error?'—':rangeText(activeRange),help));
  }
  return{mainMarks:p.exam==='main'&&p.inputKind==='marks',label:(p.exam==='advanced'?'JEE Advanced':'JEE Main')+' · '+p.difficulty,min:0,max,points:scoreCurve(p.exam,{difficulty:p.difficulty}),evaluate,marks:p.error?null:p.marks,rank:p.error||categoryOnly?null:p.airRange?.avgRank??null,rankRange:categoryOnly?null:p.airRange,percentile:p.percentile,inputKind:p.inputKind,rankOnly:categoryOnly,rankLabel:'AIR',tierRank:p.error||!categoryOnly?null:p.pwdRange?.avgRank??p.catRange?.avgRank,tierRankLabel:categoryOnly?rankBasis:null,entered:p.entered,inputNote:note,summary,
  caption:p.exam==='main'?'2025–2026 75-question shift analysis. AIR bounds use candidate-pool scenarios of 1.58M, 1.615M and 1.65M. Category and PwD ranks are separate high-variance planning estimates; official ranks take precedence.':'Easy / Moderate / Tough reflect 2024 / 2025 / 2022 historical scenarios. Rank bands use at least ±8% (±10% for easy/tough), one-quarter of local one-mark rank density, or a 2√rank tie-spread floor, whichever is largest; these are not official confidence intervals. Full-range tails are modeled; this curve does not establish aggregate or subject qualification.',
@@ -549,7 +576,7 @@ function neetRoundOrder(record){const round=String(record.round||'').toLowerCase
 function chooseNeetCutoff(records){return [...records].sort((a,b)=>neetSeatQuotaPriority(a.cutoff)-neetSeatQuotaPriority(b.cutoff)||neetRoundOrder(b.cutoff)-neetRoundOrder(a.cutoff)||Number(b.cutoff.closingRank||0)-Number(a.cutoff.closingRank||0)||String(a.cutoff.seatQuota||'').localeCompare(String(b.cutoff.seatQuota||'')))[0]}
 function flattenNeetCutoffs(records){const grouped=new Map();for(const record of records)for(const cutoff of record.cutoffs||[]){const pool=cutoff.quota==='State'?'SQ':cutoff.quota,key=JSON.stringify([record.college,record.course,pool,cutoff.category]),previous=grouped.get(key),priority=c=>Number(c.status==='projected')*10000+Number(c.year||0);if(!previous||priority(cutoff)>priority(previous.cutoff))grouped.set(key,{record,cutoff,pool})}return [...grouped.values()].map(({record,cutoff,pool})=>{const {cutoffs,historicalCutoffs,...details}=record;return{...details,...cutoff,year:2027,projectionYear:2027,yearLabel:NEET_CUTOFF_LABEL,course:record.course,program:record.course,type:record.collegeType,counsellingQuota:pool,quota:pool}})}
 function syncNeetChoices(records){const saved=readChoices('neet');if(!Array.isArray(saved)||!saved.length)return;const rows=flattenNeetCutoffs(records),current=new Map(rows.map(r=>[makeId('neet',r),r])),aliases=new Map();for(const record of records)for(const alias of [record.college,record.sourceName,...(record.aliases||[]),...(record.historicalCutoffs||[]).map(c=>c.sourceCollege)].filter(Boolean))aliases.set(JSON.stringify([alias,record.course]),record.college);const seen=new Set(),updated=[];for(const old of saved){const college=aliases.get(JSON.stringify([old.college,old.course||old.program]))||old.college,key=makeId('neet',{...old,college}),row=current.get(key)||old;if(seen.has(key))continue;seen.add(key);updated.push(row)}writeChoices('neet',updated)}
-function renderTable(prefix,state,renderer){const q=($(`#${prefix}-search`)?.value||'').trim().toLowerCase(),chance=chanceFilter(prefix),maxFee=prefix==='neet'?n($('#neet-max-fee')?.value):null;let rows=state.rows.filter(r=>(!q||r._search.includes(q))&&(chance==='all'||r.chance===chance)&&(maxFee===null||(n(r.annualFeeNumeric)!==null&&n(r.annualFeeNumeric)<=maxFee)));const distanceSort=(a,b)=>(a._distance??Infinity)-(b._distance??Infinity);const descendingSort=key=>(a,b)=>{const x=n(a[key]),y=n(b[key]);return x===null?(y===null?distanceSort(a,b):1):y===null?-1:y-x||distanceSort(a,b)};if(prefix==='neet'){const sort=$('#neet-sort')?.value||'rank';if(sort==='fee')rows.sort((a,b)=>{const x=n(a.annualFeeNumeric),y=n(b.annualFeeNumeric);return x===null?(y===null?distanceSort(a,b):1):y===null?-1:x-y||distanceSort(a,b)});else if(sort==='stipend')rows.sort(descendingSort('stipendNumeric'));else if(sort==='bond')rows.sort((a,b)=>Number(Boolean(a.hasBond))-Number(Boolean(b.hasBond))||distanceSort(a,b));else rows.sort(distanceSort)}else{const sort=$(`#${prefix}-sort`)?.value||'rank';if(sort==='branch-lpa')rows.sort(descendingSort('branchAvgLpaNumeric'));else if(sort==='peak-lpa')rows.sort(descendingSort('highestLpaNumeric'));else rows.sort(distanceSort)}const total=rows.length,collegeTotal=new Set(rows.map(r=>r.college)).size,eligibleCollegeTotal=new Set(rows.filter(r=>r.chance!=='Reference only').map(r=>r.college)).size,limit=prefix==='neet'?700:400;renderer(rows.slice(0,limit));const count=$(`#${prefix}-stats [data-college-count]`);if(count)count.textContent=eligibleCollegeTotal.toLocaleString();return {total,collegeTotal,eligibleCollegeTotal,shown:Math.min(total,limit)}}
+function renderTable(prefix,state,renderer){const q=($(`#${prefix}-search`)?.value||'').trim().toLowerCase(),chance=chanceFilter(prefix),maxFee=prefix==='neet'?n($('#neet-max-fee')?.value):null;let rows=state.rows.filter(r=>(!q||r._search.includes(q))&&(chance==='all'||r.chance===chance)&&(maxFee===null||(n(r.annualFeeNumeric)!==null&&n(r.annualFeeNumeric)<=maxFee)));const distanceSort=(a,b)=>(a._distance??Infinity)-(b._distance??Infinity);const descendingSort=key=>(a,b)=>{const x=n(a[key]),y=n(b[key]);return x===null?(y===null?distanceSort(a,b):1):y===null?-1:y-x||distanceSort(a,b)};if(prefix==='neet'){const sort=$('#neet-sort')?.value||'rank';if(sort==='fee')rows.sort((a,b)=>{const x=n(a.annualFeeNumeric),y=n(b.annualFeeNumeric);return x===null?(y===null?distanceSort(a,b):1):y===null?-1:x-y||distanceSort(a,b)});else if(sort==='stipend')rows.sort(descendingSort('stipendNumeric'));else if(sort==='bond')rows.sort((a,b)=>Number(Boolean(a.hasBond))-Number(Boolean(b.hasBond))||distanceSort(a,b));else rows.sort(distanceSort)}else{const sort=$(`#${prefix}-sort`)?.value||'rank';if(sort==='branch-lpa')rows.sort(descendingSort('branchAvgLpaNumeric'));else if(sort==='peak-lpa')rows.sort(descendingSort('highestLpaNumeric'));else rows.sort(state.bestRankSort??distanceSort)}const total=rows.length,collegeTotal=new Set(rows.map(r=>r.college)).size,eligibleCollegeTotal=new Set(rows.filter(r=>r.chance!=='Reference only').map(r=>r.college)).size,limit=prefix==='neet'?700:400;renderer(rows.slice(0,limit));const count=$(`#${prefix}-stats [data-college-count]`);if(count)count.textContent=eligibleCollegeTotal.toLocaleString();return {total,collegeTotal,eligibleCollegeTotal,shown:Math.min(total,limit)}}
 function saveButton(prefix,r){const id=makeId(prefix,r),saved=readChoices(prefix).some(x=>makeId(prefix,x)===id);return `<button class="save-choice ${saved?'saved':''}" type="button" data-prefix="${prefix}" data-save-choice="${esc(id)}" aria-label="${saved?'Remove from':'Add to'} counseling choice list" aria-pressed="${saved}">${saved?'★ Shortlisted':'☆ + Shortlist'}</button>`}
 function rankChange(rank,closing){rank=n(rank);closing=n(closing);return rank&&closing?Math.abs(rank-closing)/closing:null}
 function dedupeJeeSeatRows(rows,selectedCategory){
@@ -584,14 +611,21 @@ function dedupeEstimatedMainSeatRows(rows){
  }
  return [...matches.values()];
 }
+const mainMatchPriority={Safe:0,Moderate:0,Ambitious:1,'Outside range':2,'Reference only':3};
+function compareEstimatedMainBestMatch(a,b){
+ return mainMatchPriority[a.chance]-mainMatchPriority[b.chance]||
+  Math.abs(a._matchRatio-1)-Math.abs(b._matchRatio-1);
+}
 function matchEstimatedMainRow(record,comparisonRange,closing){
- const base=jeeCategoryBase(record.category),pwd=/pwd/i.test(record.category);
- const midpoint=comparisonRange.avgRank,estimatedCategory=pwd||base!=='OPEN';
+ const list=jeeSeatType(record.category),pwd=list.endsWith('-PwD');
+ const midpoint=comparisonRange.avgRank,estimatedCategory=list!=='OPEN';
  // Add a modest margin for modeled category ranks. OPEN and exact rank
  // inputs retain the existing comparison rules.
  const margin=Math.min(midpoint*.10,Math.max(midpoint*.05,(comparisonRange.maxRank-midpoint)*.25));
  const comparison=estimatedCategory?midpoint+margin:midpoint;
- const optimistic=comparisonRange.minRank<=closing;
+ // A small PwD pool can yield an unusually wide lower tail. Only let that
+ // tail admit extra rows when the conservative midpoint is also nearby.
+ const optimistic=comparisonRange.minRank<=closing&&(!pwd||comparison<=closing*1.35);
  const chance=record.isPreparatory?'Reference only':chanceFor(comparison,closing);
  if(chance==='Outside range'&&!optimistic)return null;
  return {
@@ -600,7 +634,7 @@ function matchEstimatedMainRow(record,comparisonRange,closing){
   _conservativeCategory:estimatedCategory,
   _optimisticReachable:optimistic&&comparison>closing,
   _distance:record.isPreparatory?Infinity:Math.abs(comparison-closing),
-  rankBasis:pwd?(base==='OPEN'?'CRL':base)+'-PwD rank (estimate)':base==='OPEN'?'CRL':base+' rank (estimate)'
+  rankBasis:jeeRankBasisLabel(list)+(estimatedCategory?' (estimate)':'')
  };
 }
 function attachSearch(r,prefix){r._search=[r.college,r.program,r.course,r.branch,r.city,r.state,r.quota,r.category,r.gender].filter(Boolean).join(' ').toLowerCase();return r}
@@ -636,7 +670,7 @@ function renderCollegeCards(prefix,state,rows){
    if(prefix==='neet'&&courseKinds.size>1&&!seenMedicalCourses.has(courseKey)){courseMedicalSummary=medicalCollegeSummary(r,stipends.length>1);seenMedicalCourses.add(courseKey)}
    const branchPlacement=prefix==='neet'?'':`<div class="course-package"><span class="small">Branch Avg LPA</span><strong>${esc(r.branchAvgLpa?r.branchAvgLpa.replace(/^Avg:\s*/i,''):'Not listed')}</strong></div>`;
    const medicalNotes=prefix==='neet'?`<span class="small">${esc(r.categoryBasis||'')}</span><span class="small">${esc(r.eligibilityNote||'')}</span><span class="small">${esc(r.annualFeeBasis||'Applicable annual fee')}: ${esc(medicalValue(r.annualFeeNumeric,'money'))}</span>`:'';
-   return `<article class="${prefix==='neet'?'course-row':'course-row engineering-course-row'}"><div class="course-main"><strong>${esc(r.program||r.course||r.branch||'Course not named')}</strong><span class="small">${esc(r.branch||r.course||'')} · ${esc(collegeQuota(r,prefix))} · ${esc(r.category||'Category not published')}${r.gender?` · ${esc(r.gender)}`:''}${r.rankBasis?` · ${esc(r.rankBasis)}`:''}</span>${medicalNotes}</div><div class="course-rank"><span class="small">${prefix==='neet'?'Projected closing AIR':'Closing rank'}</span><strong>${rankfmt(r.closingRank)}</strong></div>${branchPlacement}<div class="course-probability">${prefix==='neet'?`${badge(r.chance)}${r._optimisticReachable?'<strong class="small">Optimistic rank bound reaches this cutoff</strong>':''}`:probabilityMarkup(r._comparisonRank??state.rank,r.closingRank,r.chance,r._optimisticReachable,r._conservativeCategory)}</div><div class="course-insights">${courseMedicalSummary}<span>${prefix==='neet'?neetTrendMarkup(r):trendMarkup(r)}</span></div><div class="course-save">${saveButton(prefix,r)}</div></article>`
+   return `<article class="${prefix==='neet'?'course-row':'course-row engineering-course-row'}"><div class="course-main"><strong>${esc(r.program||r.course||r.branch||'Course not named')}</strong><span class="small">${esc(r.branch||r.course||'')} · ${esc(collegeQuota(r,prefix))} · ${esc((prefix==='jee'?jeeSeatType(r.category)?.replace(/-PwD$/,' (PwD)'):r.category)||r.category||'Category not published')}${r.gender?` · ${esc(r.gender)}`:''}${r.rankBasis?` · ${esc(r.rankBasis)}`:''}</span>${medicalNotes}</div><div class="course-rank"><span class="small">${prefix==='neet'?'Projected closing AIR':'Closing rank'}</span><strong>${rankfmt(r.closingRank)}</strong></div>${branchPlacement}<div class="course-probability">${prefix==='neet'?`${badge(r.chance)}${r._optimisticReachable?'<strong class="small">Optimistic rank bound reaches this cutoff</strong>':''}`:probabilityMarkup(r._comparisonRank??state.rank,r.closingRank,r.chance,r._optimisticReachable,r._conservativeCategory)}</div><div class="course-insights">${courseMedicalSummary}<span>${prefix==='neet'?neetTrendMarkup(r):trendMarkup(r)}</span></div><div class="course-save">${saveButton(prefix,r)}</div></article>`
   }).join('')}</div></details>`
  }).join('');
 }
@@ -660,14 +694,31 @@ async function initJee(){
  });
  try{[data,marksData]=await Promise.all([load('josaa-cutoffs.json'),load('jee-marks-percentile.json'),categoryModel]);configureMainModels(marksData);}catch(error){status($('#jee-result-note'),error.message);return;}
  const exam=$('#jee-exam'),mode=$('#jee-input-mode'),home=$('#jee-home-state'),marks=$('#jee-marks'),shift=$('#jee-shift'),basis=$('#jee-rank-basis'),twoStep=setupTwoStep(prefix,form,mode,['air']);
- const lowScoreNote=$('#jee-low-score-note');
+ const lowScoreNote=$('#jee-low-score-note'),pwdEstimateNote=$('#jee-pwd-estimate-note');
+ const category=$('#jee-category'),knownRank=$('#jee-rank');
+ let standardRankBasis='category',previousRankList=null;
  function updateLowScoreNote(){
   const score=n(marks.value);
   const show=exam.value==='main'&&mode.value==='marks'&&Number.isInteger(score)&&score>=0&&score<=35;
   lowScoreNote.hidden=!show;
  }
- function updateForm(){
+ function updateForm(event){
   const advanced=exam.value==='advanced';
+  const seatType=category.value,pwd=seatType.endsWith('-PwD');
+  if(event?.target===basis&&!pwd&&seatType!=='OPEN')standardRankBasis=basis.value;
+  const activeBasis=jeeKnownRankBasis(seatType,standardRankBasis);
+  for(const option of basis.options){
+   const allowed=pwd?option.value==='pwd':option.value==='air'||(seatType!=='OPEN'&&option.value==='category');
+   option.hidden=!allowed;
+   option.disabled=!allowed;
+   if(option.value==='pwd'&&pwd)option.textContent=jeeRankBasisLabel(seatType);
+   if(option.value==='category'&&!pwd&&seatType!=='OPEN')option.textContent=jeeRankBasisLabel(seatType);
+  }
+  basis.value=activeBasis;
+  const rankList=activeBasis==='air'?'OPEN':seatType;
+  const rankKey=exam.value+'|'+rankList;
+  if(previousRankList!==null&&previousRankList!==rankKey)knownRank.value='';
+  previousRankList=rankKey;
   mode.querySelector('[value="percentile"]').hidden=advanced;
   if(advanced&&mode.value==='percentile')mode.value='marks';
   mode.querySelector('[value="marks"]').textContent=advanced?'Expected Advanced marks + paper difficulty':'Expected Main marks + shift';
@@ -685,8 +736,9 @@ async function initJee(){
   const note=$('#jee-advanced-quota-note');note.hidden=!advanced;
   if(advanced)form.querySelector('.button-row').before(note);
   else $('#jee-home-state-field').append(note);
-  $('#jee-rank-label').textContent=basis.value==='pwd'?'Known category-PwD rank':basis.value==='category'?'Known category rank':'Known All India Rank (CRL)';
-  $('#jee-rank').placeholder='Enter the rank from the selected list';
+  $('#jee-rank-label').textContent=activeBasis==='air'?'Known All India Rank (CRL)':'Known '+jeeRankBasisLabel(rankList);
+  knownRank.placeholder='Enter the rank from the selected list';
+  pwdEstimateNote.hidden=advanced||!pwd||mode.value==='air';
   updateLowScoreNote();
  }
  marks.addEventListener('input',updateLowScoreNote);
@@ -695,11 +747,14 @@ async function initJee(){
   if(exam.value==='main'&&value!==null)marks.value=String(Math.max(0,Math.min(300,value)));
   updateLowScoreNote();
  });
- exam.addEventListener('change',updateForm);mode.addEventListener('change',updateForm);basis.addEventListener('change',updateForm);
- form.addEventListener('reset',()=>setTimeout(updateForm,0));updateForm();
+ exam.addEventListener('change',updateForm);mode.addEventListener('change',updateForm);
+ category.addEventListener('change',updateForm);basis.addEventListener('change',updateForm);
+ form.addEventListener('reset',()=>setTimeout(()=>{
+  standardRankBasis='category';previousRankList=null;updateForm();
+ },0));updateForm();
  function draw(){
   const result=renderTable(prefix,state,rows=>renderCollegeCards(prefix,state,rows));
-  status($('#jee-result-note'),result.total.toLocaleString()+' course rows across '+result.eligibleCollegeTotal.toLocaleString()+' comparable colleges. OPEN uses CRL; reserved seats use the matching category rank. JEE Main PwD rows use a high-variance model when selected; enter official ranks when available.');
+  status($('#jee-result-note'),result.total.toLocaleString()+' course rows across '+result.eligibleCollegeTotal.toLocaleString()+' comparable colleges. Each row shows its seat type and rank basis.');
   return result;
  }
  setupSearchAndFilters(prefix,state,draw);initChoices(prefix,state);bindProfileInvalidation(form,state,twoStep);
@@ -710,6 +765,7 @@ async function initJee(){
   state.rank=profile.air;state.air=profile.air;state.categoryRank=profile.catRank;
   const branches=$$('input[name="jee-branch"]:checked').map(el=>el.value),female=$('#jee-gender').value.startsWith('Female');
   const mainEstimate=profile.exam==='main'&&profile.inputKind!=='air';
+  state.bestRankSort=mainEstimate?compareEstimatedMainBestMatch:null;
   const matchedRows=data.records.flatMap(record=>{
    if(!jeeQuotaMatches(record,profile.exam,home.value)||!jeePoolMatches(record.gender,female))return[];
    if(branches.length&&!branches.includes(record.branch))return[];
@@ -719,12 +775,14 @@ async function initJee(){
     return row?[attachSearch(row,prefix)]:[];
    }
    const optimisticReachable=comparisonRange.minRank<=closing,chance=record.isPreparatory?'Reference only':chanceFor(comparison,closing);if(chance==='Outside range'&&!optimisticReachable)return[];
-   const row={...record,chance,_comparisonRank:comparison,_comparisonRange:comparisonRange,_optimisticReachable:optimisticReachable&&comparison>closing,_distance:comparison===null||record.isPreparatory?Infinity:Math.abs(comparison-closing),rankBasis:String(record.category).toUpperCase().includes('PWD')?'Category-PwD rank':String(record.category).toUpperCase().startsWith('OPEN')?'CRL':'Category rank'};
+   const row={...record,chance,_comparisonRank:comparison,_comparisonRange:comparisonRange,_optimisticReachable:optimisticReachable&&comparison>closing,_distance:comparison===null||record.isPreparatory?Infinity:Math.abs(comparison-closing),rankBasis:jeeRankBasisLabel(jeeSeatType(record.category))};
    return[attachSearch(row,prefix)];
   });
   state.rows=mainEstimate?dedupeEstimatedMainSeatRows(matchedRows):dedupeJeeSeatRows(matchedRows,profile.category);
   state.byId=new Map(state.rows.map(row=>[makeId(prefix,row),row]));const result=draw();
-  $('#jee-stats').innerHTML=stat('Eligible colleges',result.eligibleCollegeTotal.toLocaleString(),'average rank within 20% or optimistic range reaches cutoff; reference-only rows excluded');
+  const matchHelp=mainEstimate&&profile.pwd?'PwD stretches require both an optimistic bound that reaches the cutoff and a nearby modeled midpoint':
+   'average rank within 20% or optimistic range reaches cutoff; reference-only rows excluded';
+  $('#jee-stats').innerHTML=stat('Eligible colleges',result.eligibleCollegeTotal.toLocaleString(),matchHelp);
   twoStep.complete();
  });
  setupRankTrajectory(prefix,form,jeeTrajectoryModel);
