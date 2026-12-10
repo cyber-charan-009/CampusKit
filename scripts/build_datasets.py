@@ -975,15 +975,89 @@ def validate_jee_main_category_ranks() -> dict[str, Any]:
     return model
 
 
+def validate_jee_advanced_ranks() -> dict[str, Any]:
+    """Validate the checked-in JAB benchmark model without regenerating it."""
+    path = DATA / "jee-advanced-ranks.json"
+    model = json.loads(path.read_text(encoding="utf-8"))
+    if model["schemaVersion"] != 1 or model["appearedPool"] != [180500, 181750, 183000]:
+        raise ValueError("Invalid Advanced model schema or participation envelope.")
+    years = model["years"]
+    keys = {"OPEN", "EWS", "OBC-NCL", "SC", "ST"}
+    lists = keys | {f"{key}-PwD" for key in keys}
+    if set(years) != {str(year) for year in range(2022, 2027)}:
+        raise ValueError("Expected five Advanced JAB cohorts (2022–2026).")
+
+    def valid_gate(gate: list[int]) -> bool:
+        return (
+            len(gate) == 2 and all(type(value) is int for value in gate)
+            and 0 < gate[0] < 360 and 0 < gate[1] <= 120
+        )
+
+    for year, cohort in years.items():
+        if (
+            not 0 < cohort["preparatoryCandidates"] < cohort["qualifiedIncludingPrep"] <= cohort["appeared"]
+            or set(cohort["lists"]) != lists or set(cohort["cutoff"]) != lists
+            or not all(valid_gate(gate) for gate in (*cohort["cutoff"].values(), cohort["preparatoryCutoff"]))
+        ):
+            raise ValueError(f"Invalid cohort or qualification gates for Advanced {year}.")
+        for name, rank_list in cohort["lists"].items():
+            count = rank_list["count"]
+            if not 1 <= count <= cohort["qualifiedIncludingPrep"]:
+                raise ValueError(f"Invalid Advanced {year} {name} list size.")
+            if rank_list["source"] == "observed":
+                knots = rank_list["knots"]
+                if (
+                    len(knots) < 2 or knots[0][0] != cohort["cutoff"][name][0]
+                    or knots[0][3] != count or knots[-1] != [360, 1, 1, 1]
+                    or any(len(row) != 4 or not 1 <= row[1] <= row[2] <= row[3] <= count for row in knots)
+                    or any(a[0] >= b[0] or any(left < right for left, right in zip(a[1:], b[1:])) for a, b in zip(knots, knots[1:]))
+                ):
+                    raise ValueError(f"Invalid Advanced {year} {name} rank bounds.")
+            elif rank_list["source"] == "transfer":
+                template = years[str(rank_list["templateYear"])]
+                if name != "OPEN-PwD" or template["lists"][name]["source"] != "observed":
+                    raise ValueError(f"Invalid Advanced {year} transfer for {name}.")
+            elif rank_list["source"] != "modeled-subgroup" or not name.endswith("-PwD") or name == "OPEN-PwD":
+                raise ValueError(f"Unknown Advanced {year} rank method for {name}.")
+    for difficulty in ("easy", "moderate", "tough"):
+        cases = model["scenarios"][difficulty]
+        if len(cases) != 3 or any(str(case["year"]) not in years for case in cases):
+            raise ValueError(f"Invalid Advanced {difficulty} scenarios.")
+        for case in cases:
+            if "gate" in case and (len(case["gate"]) != 4 or not all(valid_gate(gate) for gate in case["gate"])):
+                raise ValueError(f"Invalid Advanced {difficulty} scenario gates.")
+        knots = model["latentStanding"][difficulty]
+        if (
+            knots[0][0] != 0 or knots[-1] != [360, 1]
+            or any(len(row) != 2 or not 1 <= row[1] <= model["appearedPool"][1] for row in knots)
+            or any(a[0] >= b[0] or a[1] < b[1] for a, b in zip(knots, knots[1:]))
+        ):
+            raise ValueError(f"Invalid internal Advanced {difficulty} standing model.")
+    diagnostics["sources"]["jeeAdvancedRanks"] = {
+        "file": "data/jee-advanced-ranks.json",
+        "audit": "reports/jee_advanced_rank_audit.md",
+        "appearedPoolScenario": model["appearedPool"],
+        "reports": {year: cohort["source"] for year, cohort in years.items()},
+        "note": (
+            "Paper 1 + Paper 2 JAB marks/rank lists and published aggregate/subject thresholds. "
+            "Low-score draft standing is normalized for audit only. PwD subgroups are modeled from "
+            "common-list shape and official subgroup counts; preparatory marks give eligibility references only. "
+            "Rebuild validates the local model without overwriting it."
+        ),
+    }
+    return model
+
+
 def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     DATA.mkdir(parents=True, exist_ok=True)
     parser = argparse.ArgumentParser(description="Download and compile CampusKit's static admissions datasets.")
-    parser.add_argument("--only", help="Comma-separated subset: josaa,jee-marks,kcet,neet. Omit to rebuild every dataset.")
+    parser.add_argument("--only", help="Comma-separated subset: josaa,jee-marks,jee-advanced,kcet,neet. Omit to rebuild every dataset.")
     args = parser.parse_args()
-    selected = set(x.strip() for x in args.only.split(",")) if args.only else {"josaa", "jee-marks", "kcet", "neet"}
-    unknown = selected - {"josaa", "jee-marks", "kcet", "neet"}
+    available = {"josaa", "jee-marks", "jee-advanced", "kcet", "neet"}
+    selected = set(x.strip() for x in args.only.split(",")) if args.only else available
+    unknown = selected - available
     if unknown:
         parser.error(f"unknown dataset key(s): {', '.join(sorted(unknown))}")
     if args.only:
@@ -1013,6 +1087,14 @@ def main() -> int:
     except Exception as exc:
         failed = True
         diagnostics["warnings"].append(f"JEE curve build failed: {exc}")
+    try:
+      if "jee-advanced" in selected:
+        validate_jee_advanced_ranks()
+        outputs.append("jee-advanced-ranks.json (validated)")
+    except Exception as exc:
+        failed = True
+        diagnostics["warnings"].append(f"Advanced rank validation failed; existing output preserved: {exc}")
+        print(f"WARNING: Advanced rank validation failed: {exc}", file=sys.stderr)
     try:
       if "kcet" in selected:
         write_json("kcet-cutoffs.json", build_kcet())
