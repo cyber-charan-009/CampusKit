@@ -1,0 +1,249 @@
+{
+  "year": 2027,
+  "marksRange": [
+    0,
+    720
+  ],
+  "candidatePool": {
+    "low": 2320000,
+    "mid": 2370000,
+    "high": 2420000
+  },
+  "poolBasis": "Planning range, not an NTA turnout forecast. Appeared counts declined in 2025 and in the 2026 re-exam.",
+  "bandFormat": [
+    "score",
+    "referenceAirLow",
+    "referenceAirHigh"
+  ],
+  "method": "Monotone cubic Hermite in log AIR, then scale ranks above AIR 1 by the low and high pool factors. AIR bands are scenarios, not confidence intervals.",
+  "qualificationPercentiles": {
+    "open": 50,
+    "reserved": 40
+  },
+  "bulletin": "https://cdnbbsr.s3waas.gov.in/s37bc1ec1d9c3426357e69acd5bf320061/uploads/2026/02/202602231394640855.pdf",
+  "scenarios": {
+    "moderate": {
+      "referenceYear": 2026,
+      "referenceAppeared": 1999895,
+      "referenceTopScore": 715,
+      "referenceQualifyingMarks": {
+        "open": 213,
+        "reserved": 177,
+        "openPwBD": 194
+      },
+      "qualifyingBands": {
+        "open": [
+          200,
+          225
+        ],
+        "reserved": [
+          165,
+          188
+        ]
+      },
+      "publishedScoreRange": [
+        38,
+        715
+      ],
+      "sources": [
+        [
+          "NTA 2026 selected ranks (pp. 14–15)",
+          "https://cdnbbsr.s3waas.gov.in/s37bc1ec1d9c3426357e69acd5bf320061/uploads/2026/07/20260716180970800.pdf#page=14"
+        ],
+        [
+          "NTA 2026 score counts",
+          "https://cdnbbsr.s3waas.gov.in/s37bc1ec1d9c3426357e69acd5bf320061/uploads/2026/07/20260716477215762.pdf"
+        ],
+        [
+          "2026 qualifying marks",
+          "https://medicine.careers360.com/articles/re-neet-2026-official-qualifying-cutoff-marks-out"
+        ]
+      ],
+      "knots": [
+        [0, 1984000, 1998500],
+        [20, 1966500, 1989000],
+        [38, 1946000, 1955000],
+        [54, 1896000, 1905000],
+        [66, 1845000, 1855000],
+        [76, 1793000, 1807000],
+        [85, 1740000, 1760000],
+        [102, 1635000, 1665000],
+        [126, 1480000, 1520000],
+        [150, 1330000, 1370000],
+        [177, 1183000, 1207000],
+        [193, 1085000, 1115000],
+        [213, 982000, 1008000],
+        [232, 883000, 917000],
+        [253, 783000, 817000],
+        [275, 684000, 716000],
+        [299, 586000, 614000],
+        [325, 486000, 514000],
+        [355, 388000, 412000],
+        [389, 291000, 309000],
+        [410, 241000, 259000],
+        [433, 193000, 207000],
+        [460, 145000, 155000],
+        [493, 96500, 103500],
+        [500, 88100, 92500],
+        [535, 47200, 53000],
+        [550, 35300, 39800],
+        [573, 21000, 22900],
+        [600, 9670, 10350],
+        [606, 8030, 8680],
+        [650, 1320, 1540],
+        [690, 97, 141],
+        [701, 16, 21],
+        [715, 1, 2],
+        [720, 1, 1]
+      ]
+    },
+    "easy": {
+      "referenceYear": 2024,
+      "referenceAppeared": 2333297,
+      "referenceTopScore": 720,
+      "referenceQualifyingMarks": {
+        "open": 162,
+        "reserved": 127,
+        "openPwBD": 144
+      },
+      "qualifyingBands": {
+        "open": [
+          153,
+          170
+        ],
+        "reserved": [
+          120,
+          135
+        ]
+      },
+      "publishedScoreRange": [
+        0,
+        720
+      ],
+      "sources": [
+        [
+          "NTA 2024 re-revised results",
+          "https://nta.ac.in/Download/Notice/Notice_20240726213317.pdf"
+        ],
+        [
+          "2024 centre-score analysis",
+          "https://github.com/jishnurajendran/NEET-2024-analysis"
+        ],
+        [
+          "Post-result score–AIR comparison",
+          "https://targetneet.com/The-NEET/NEET-Score-Vs-Rank.asp"
+        ]
+      ],
+      "knots": [
+        [0, 2321000, 2324500],
+        [15, 2290000, 2300000],
+        [30, 2229000, 2244000],
+        [45, 2129000, 2153000],
+        [60, 1998000, 2032000],
+        [80, 1800000, 1840000],
+        [100, 1609000, 1653000],
+        [115, 1472000, 1517000],
+        [127, 1380000, 1424000],
+        [145, 1254000, 1298000],
+        [162, 1158000, 1180000],
+        [175, 1079000, 1121000],
+        [200, 955000, 994000],
+        [225, 851000, 891000],
+        [250, 762000, 797000],
+        [280, 663000, 697000],
+        [310, 575000, 607000],
+        [350, 475000, 501000],
+        [400, 366000, 389000],
+        [450, 277000, 296000],
+        [500, 199000, 215000],
+        [525, 166000, 180000],
+        [550, 134000, 145000],
+        [575, 103500, 112500],
+        [600, 74800, 82300],
+        [625, 48000, 54500],
+        [650, 25200, 30900],
+        [655, 21400, 26300],
+        [670, 11500, 15600],
+        [685, 4500, 6200],
+        [700, 1450, 2300],
+        [710, 285, 625],
+        [715, 20, 230],
+        [720, 1, 17]
+      ]
+    },
+    "tough": {
+      "referenceYear": 2025,
+      "referenceAppeared": 2209318,
+      "referenceTopScore": 686,
+      "referenceQualifyingMarks": {
+        "open": 144,
+        "reserved": 113,
+        "openPwBD": 127
+      },
+      "qualifyingBands": {
+        "open": [
+          138,
+          150
+        ],
+        "reserved": [
+          106,
+          120
+        ]
+      },
+      "publishedScoreRange": [
+        113,
+        686
+      ],
+      "sources": [
+        [
+          "NTA 2025 results",
+          "https://cdnbbsr.s3waas.gov.in/s37bc1ec1d9c3426357e69acd5bf320061/uploads/2025/06/2025061472.pdf"
+        ],
+        [
+          "KEA 2025 score/AIR merit list",
+          "https://cetonline.karnataka.gov.in/keawebentry456/ugcet2025/UGNEET_MERIT_LIST_2025kannada.pdf"
+        ],
+        [
+          "Post-result score–AIR comparison",
+          "https://targetneet.com/The-NEET/NEET-Score-Vs-Rank.asp"
+        ]
+      ],
+      "knots": [
+        [0, 2180000, 2205000],
+        [15, 2125000, 2190000],
+        [30, 2035000, 2145000],
+        [45, 1910000, 2055000],
+        [60, 1775000, 1915000],
+        [80, 1570000, 1740000],
+        [100, 1390000, 1530000],
+        [113, 1280000, 1350000],
+        [127, 1190000, 1245000],
+        [144, 1089000, 1114000],
+        [165, 955000, 998000],
+        [195, 804000, 845000],
+        [225, 675000, 720000],
+        [250, 585000, 623000],
+        [280, 485000, 521000],
+        [310, 400000, 434000],
+        [350, 304000, 328000],
+        [400, 201000, 221000],
+        [450, 115000, 130000],
+        [500, 49500, 55500],
+        [525, 25800, 29400],
+        [550, 11400, 13100],
+        [575, 4130, 4770],
+        [600, 1280, 1570],
+        [620, 420, 515],
+        [630, 236, 278],
+        [650, 67, 83],
+        [660, 33, 43],
+        [670, 15, 20],
+        [675, 10, 14],
+        [680, 4, 7],
+        [684, 2, 4],
+        [686, 1, 1],
+        [720, 1, 1]
+      ]
+    }
+  }
+}

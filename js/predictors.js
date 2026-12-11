@@ -20,7 +20,6 @@ function stat(label,value,sub=''){return `<div class="stat-card"><span>${esc(lab
 // requested 15.8–16.5 lakh planning envelope and its 16.15 lakh midpoint.
 const MAIN_POOL_LOW=1580000, MAIN_POOL=1615000, MAIN_POOL_HIGH=1650000;
 const MAIN_POOLS={low:MAIN_POOL_LOW,mid:MAIN_POOL,high:MAIN_POOL_HIGH};
-const NEET_POOL=2350000,NEET_REFERENCE_POOL=1999895;
 function monotoneSpline(knots){
  const p=knots.map(([x,y])=>[Number(x),Number(y)]).sort((a,b)=>a[0]-b[0]);
  if(p.length<2||p.some((point,i)=>!point.every(Number.isFinite)||(i&&point[0]<=p[i-1][0])))throw Error('Invalid score-curve knots.');
@@ -60,13 +59,13 @@ function mainAirRange(low,high){
  };
 }
 function validRank(value){const rank=n(value);return Number.isInteger(rank)&&rank>0?rank:null;}
-function rankLimit(exam){return exam==='main'?MAIN_POOL_HIGH:exam==='advanced'?179694:exam==='neet'?NEET_POOL:exam==='KCET'?350000:120000;}
+function rankLimit(exam){return exam==='main'?MAIN_POOL_HIGH:exam==='advanced'?179694:exam==='KCET'?350000:120000;}
 function rankRange(central,exam,options={},exact=false,densitySpan=0){
  central=validRank(Math.round(n(central)));
  if(central===null)return null;
  const pool=rankLimit(exam);
  if(exact)return{minRank:central,maxRank:central,avgRank:central};
- let spread=exam==='main'?.04:exam==='advanced'?.08:exam==='neet'?.12:exam==='KCET'?.18:.22;
+ let spread=exam==='main'?.04:exam==='advanced'?.08:exam==='KCET'?.18:.22;
  if(exam==='main'&&options.difficulty!=='moderate')spread+=.015;
  if(exam==='advanced'&&options.difficulty!=='moderate')spread+=.02;
  const delta=Math.ceil(Math.max(2*Math.sqrt(central),central*spread,Math.max(0,n(densitySpan)||0)*.25));
@@ -195,10 +194,35 @@ function advancedScorePoint(marks,difficulty,list='OPEN'){
  const range=advancedListAt(list,marks,difficulty)?.rankRange;
  return range?{marks,rank:range.avgRank,rankRange:range,continuousRank:range.avgRank,percentile:null,composite:null}:null;
 }
-// 2026 survivor-count/score anchors plus portal analysis; tails are explicit assumptions.
-// 2026 observed maximum was 715. Above it the curve is extrapolated towards AIR 1.
-const NEET_REFERENCE_ANCHORS=[[0,1999895],[50,1850000],[100,1630000],[135,1450000],[143,1400000],[150,1350000],[159,1300000],[167,1250000],[176,1200000],[185,1150000],[193,1100000],[202,1050000],[212,1000000],[222,950000],[232,900000],[242,850000],[253,800000],[264,750000],[275,700000],[287,650000],[299,600000],[312,550000],[325,500000],[340,450000],[355,400000],[371,350000],[389,300000],[410,250000],[433,200000],[460,150000],[493,100000],[500,90780],[535,50000],[560,29500],[575,20000],[590,13700],[600,10160],[615,6151],[640,2235],[650,1492],[660,883],[680,300],[691,139],[701,20],[710,5],[715,1.1],[720,1]];
-const neetModel=denseRankCurve(NEET_REFERENCE_ANCHORS.map(([marks,rank])=>[marks,1+(rank-1)*NEET_POOL/NEET_REFERENCE_POOL]),720);
+const NEET_SCORE_DATASET='neet-score-ranks.json';
+const NEET_DIFFICULTIES={moderate:'Moderate',easy:'Easy',tough:'Tough'};
+let neetScoreModel;
+function configureNeetScoreRanks(data){
+ const {candidatePool,scenarios,qualificationPercentiles,bulletin}=data;
+ const curves=Object.fromEntries(Object.keys(NEET_DIFFICULTIES).map(difficulty=>{
+  const scenario=scenarios[difficulty],knots=scenario.knots;
+  if(knots[0]?.[0]!==0||knots.at(-1)?.[0]!==720||knots.some(([score,low,high],i)=>
+    ![score,low,high].every(Number.isInteger)||low<1||high<low||high>scenario.referenceAppeared||
+    (i&&(score<=knots[i-1][0]||low>knots[i-1][1]||high>knots[i-1][2])))){
+   throw Error('Invalid NEET score-to-AIR bands.');
+  }
+  const at=[1,2].map((bound,index)=>{
+   const spline=monotoneSpline(knots.map(knot=>[knot[0],Math.log(knot[bound])]));
+   const scale=((index?candidatePool.high:candidatePool.low)-1)/(scenario.referenceAppeared-1);
+   // Leave AIR 1 fixed, including the Tough plateau above its historical maximum.
+   return marks=>1+Math.expm1(spline(marks))*scale;
+  });
+  return[difficulty,{...scenario,airAt:marks=>at.map(bound=>bound(marks))}];
+ }));
+ neetScoreModel={candidatePool,curves,qualificationPercentiles,bulletin};
+}
+function neetScorePoint(marks,difficulty){
+ if(marks<0||marks>720)return null;
+ const curve=neetScoreModel?.curves[difficulty];if(!curve)return null;
+ const airBand=curve.airAt(marks),[minRank,maxRank]=airBand.map(Math.round);
+ const avgRank=Math.round((minRank+maxRank)/2);
+ return{marks,airBand,continuousRank:(airBand[0]+airBand[1])/2,rank:avgRank,rankRange:{minRank,maxRank,avgRank}};
+}
 // KCET anchors reconcile conflicting portal bands onto a monotone composite curve.
 // The equal-weight formula is official; ranks between published bands are estimates.
 const KCET_COMPOSITE_ANCHORS=[[0,350000],[20,320000],[35,275000],[45,220000],[55,150000],[60,115000],[65,80000],[70,30000],[72.5,22000],[75.56,15000],[78.33,10500],[79.56,6000],[82.5,5000],[85,2500],[86.67,1000],[89.44,300],[90,250],[93,70],[95,15],[97,4],[100,1]];
@@ -224,14 +248,14 @@ function scoreEstimate(exam,marks,options={}){
   return {marks,percentile,lowPercentile:low,highPercentile:high,continuousRank:(100-percentile)/100*MAIN_POOL,rank:rankRange.avgRank,rankRange,composite:null};
  }
  if(exam==='advanced')return advancedScorePoint(marks,shift);
- if(exam==='neet')continuousRank=neetModel.at(marks);
- else if(exam==='COMEDK')continuousRank=comedkModel.at(marks);
+ if(exam==='neet')return neetScorePoint(marks,shift);
+ if(exam==='COMEDK')continuousRank=comedkModel.at(marks);
  else if(exam==='KCET'){
   const board=n(options.board);if(board===null||board<0||board>100||marks<0||marks>180)return null;
   composite=(board+marks/180*100)/2;continuousRank=kcetCompositeModel.at(composite);
  }
  if(continuousRank===null||continuousRank===undefined||!Number.isFinite(continuousRank))return null;
- const rank=Math.max(1,Math.round(continuousRank)),max=exam==='advanced'?360:exam==='neet'?720:180,densitySpan=Math.abs(modelRankAt(exam,Math.min(max,marks+.5),options)-modelRankAt(exam,Math.max(0,marks-.5),options));
+ const rank=Math.max(1,Math.round(continuousRank)),max=exam==='advanced'?360:180,densitySpan=Math.abs(modelRankAt(exam,Math.min(max,marks+.5),options)-modelRankAt(exam,Math.max(0,marks-.5),options));
  return{marks,continuousRank,rank,rankRange:rankRange(rank,exam,options,false,densitySpan),percentile,composite};
 }
 const curveCache=new Map();
@@ -248,7 +272,6 @@ function modelRankAt(exam,marks,options={}){
  if(exam==='main'){
   return scoreEstimate('main',marks,options)?.continuousRank??null;
  }
- if(exam==='neet')return neetModel.at(marks);
  if(exam==='COMEDK')return comedkModel.at(marks);
  if(exam==='KCET'){
   const board=n(options.board);if(board===null||board<0||board>100||marks<0||marks>180)return null;
@@ -435,7 +458,7 @@ function setupRankTrajectory(prefix,form,getModel){
  }
  function update(){
   frame=0;lastExplore=null;model=getModel();if(!model){panel.hidden=true;stats.querySelector('.next-tier-card')?.remove();return;}
-  const collegeStat=stats.querySelector('[data-college-count]')?.closest('.stat-card')?.outerHTML||stat('Eligible colleges','Run prediction','submit to refresh the college matches');
+  const collegeStat=stats.querySelector('[data-college-count]')?.closest('.stat-card')?.outerHTML||model.emptyCollegeStat||stat('Eligible colleges','Run prediction','submit to refresh the college matches');
   if(model.summary)stats.innerHTML=model.summary.join('')+collegeStat;
   const tier=trajectoryTier(model),card=document.createElement('div');card.className='stat-card next-tier-card';
   card.innerHTML=`<span>Next tier / marks jump</span><strong class="next-tier-value">${esc(tier.value)}</strong><small class="next-tier-detail">${esc(tier.detail)}</small>`;
@@ -468,7 +491,7 @@ function setupRankTrajectory(prefix,form,getModel){
   }
   const unsupportedStart=model.points[model.points.length-1].marks;
   const gap=unsupportedStart<model.max?`<rect x="${x(unsupportedStart)}" y="${top}" width="${x(model.max)-x(unsupportedStart)}" height="${plotHeight}" fill="currentColor" opacity=".045"/>`:'';
-  const chartMarkup=heading+`<svg class="trajectory-svg" viewBox="0 0 ${width} ${height}" role="img" aria-labelledby="${prefix}-curve-title ${prefix}-curve-desc"><title id="${prefix}-curve-title">${esc(model.label)} marks versus ${esc(model.rankLabel)}</title><desc id="${prefix}-curve-desc">Logarithmic rank axis. ${rankKnown?`Your ${esc(model.rankLabel)} average is ${rankfmt(model.rankRange?.avgRank??model.rank)}.`:'Enter marks or a known rank to place your marker.'} The shaded band shows the modeled rank range. ${esc(model.inputNote||'')} Use the range control below to explore scores.</desc><defs><linearGradient id="${prefix}-rank-gradient" x1="0" y1="0" x2="1" y2="0"><stop stop-color="#3b66ff"/><stop offset="1" stop-color="#2dd4bf"/></linearGradient></defs>${grid}${gap}${bandPath?`<path d="${bandPath}" fill="url(#${prefix}-rank-gradient)" opacity=".16" stroke="none"/>`:''}<text class="trajectory-axis-title" x="${left}" y="18">${esc(model.rankLabel)} · log scale</text>${xLabels}<text class="trajectory-axis-title" text-anchor="middle" x="${left+plotWidth/2}" y="${height-2}">Marks (out of ${model.max})</text><path class="trajectory-line" d="${path}" stroke="url(#${prefix}-rank-gradient)"/>${marker}<circle data-trajectory-cursor class="trajectory-marker" r="4" style="display:none"/><rect class="trajectory-hit-area" x="${left}" y="${top}" width="${plotWidth}" height="${plotHeight}" fill="transparent"/></svg><label for="${prefix}-curve-explore" class="trajectory-subtitle">Explore the curve · drag, tap or use arrow keys</label><input class="trajectory-control" id="${prefix}-curve-explore" type="range" min="${model.points[0].marks}" max="${unsupportedStart}" step="1" value="${markerMarks??model.points[0].marks}" aria-label="Explore ${esc(model.label)} marks and rank"><p class="trajectory-readout" aria-live="polite"></p>${model.inputNote?`<p class="trajectory-note">${esc(model.inputNote)}</p>`:''}${description}`;
+  const chartMarkup=heading+`<svg class="trajectory-svg" viewBox="0 0 ${width} ${height}" role="img" aria-labelledby="${prefix}-curve-title ${prefix}-curve-desc"><title id="${prefix}-curve-title">${esc(model.label)} marks versus ${esc(model.rankLabel)}</title><desc id="${prefix}-curve-desc">Logarithmic rank axis. ${rankKnown?`Your ${esc(model.rankLabel)} average is ${rankfmt(model.rankRange?.avgRank??model.rank)}.`:'Enter marks or a known rank to place your marker.'} The shaded band shows the modeled rank range. ${esc(model.inputNote||'')} Use the range control below to explore scores.</desc><defs><linearGradient id="${prefix}-rank-gradient" x1="0" y1="0" x2="1" y2="0"><stop stop-color="#3b66ff"/><stop offset="1" stop-color="#2dd4bf"/></linearGradient></defs>${grid}${gap}${bandPath?`<path d="${bandPath}" fill="url(#${prefix}-rank-gradient)" opacity=".16" stroke="none"/>`:''}<text class="trajectory-axis-title" x="${left}" y="18">${esc(model.rankLabel)} · log scale</text>${xLabels}<text class="trajectory-axis-title" text-anchor="middle" x="${left+plotWidth/2}" y="${height-2}">Marks (out of ${model.max})</text><path class="trajectory-line" d="${path}" stroke="url(#${prefix}-rank-gradient)"/>${marker}<circle data-trajectory-cursor class="trajectory-marker" r="4" style="display:none"/><rect class="trajectory-hit-area" x="${left}" y="${top}" width="${plotWidth}" height="${plotHeight}" fill="transparent"/></svg><label for="${prefix}-curve-explore" class="trajectory-subtitle">Explore the curve · drag, tap or use arrow keys</label><input class="trajectory-control" id="${prefix}-curve-explore" type="range" min="${model.points[0].marks}" max="${unsupportedStart}" step="${model.exploreStep??1}" value="${markerMarks??model.points[0].marks}" aria-label="Explore ${esc(model.label)} marks and rank"><p class="trajectory-readout" aria-live="polite"></p>${model.inputNote?`<p class="trajectory-note">${esc(model.inputNote)}</p>`:''}${description}`;
   // Keep the active range input in place while a Main marks drag redraws the pin.
   const slider=model.mainMarks && panel.querySelector('.trajectory-control');
   if(slider){
@@ -497,7 +520,8 @@ function setupRankTrajectory(prefix,form,getModel){
   const svg=event.target.closest('.trajectory-svg');if(!svg||!plot||!model?.points.length)return;
   const matrix=svg.getScreenCTM();if(!matrix)return;const point=svg.createSVGPoint();point.x=event.clientX;point.y=event.clientY;
   const local=point.matrixTransform(matrix.inverse());const marks=model.min+(local.x-plot.left)/plot.width*(model.max-model.min);
-  readout(Math.max(model.min,Math.min(model.max,Math.round(marks))));
+  const step=model.exploreStep??1;
+  readout(Math.max(model.min,Math.min(model.max,Math.round(marks/step)*step)));
  });
  update();
 }
@@ -691,18 +715,45 @@ function jeeTrajectoryModel(){
  caption:p.exam==='main'?'2025–2026 75-question shift analysis. AIR bounds use candidate-pool scenarios of 1.58M, 1.615M and 1.65M. Category and PwD ranks are separate high-variance planning estimates; official ranks take precedence.':'Easy / Moderate / Tough reflect 2024 / 2025 / 2022 historical scenarios. Rank bands use at least ±8% (±10% for easy/tough), one-quarter of local one-mark rank density, or a 2√rank tie-spread floor, whichever is largest; these are not official confidence intervals. Full-range tails are modeled; this curve does not establish aggregate or subject qualification.',
  sources:p.exam==='main'?[['NTA normalization','https://jeemain.nta.ac.in/images/Jeemain-FAQ.pdf'],['2026 shift analysis','https://competishun.com/jee-main-2026-final-cutoff-marks-vs-percentile-shift-wise-analysis/']]:[['JEE Advanced 2025 report','https://jeeadv.ac.in/reports/2025.pdf'],['2024 report','https://jeeadv.ac.in/reports/2024.pdf'],['2022 report','https://jeeadv.ac.in/reports/2022.pdf']]};
 }
+const NEET_QUALIFICATION_LABELS={
+ qualified:'Qualified',
+ borderline:'Borderline Qualification Zone',
+ below:'Likely Below NMC Qualifying Cutoff'
+};
+function neetQualification(marks,category,difficulty){
+ const group=['OBC','SC','ST'].includes(category)?'reserved':'open';
+ const [low,high]=neetScoreModel.curves[difficulty].qualifyingBands[group];
+ const status=marks<low?'below':marks<high?'borderline':'qualified';
+ return {status,label:NEET_QUALIFICATION_LABELS[status],low,high,percentile:neetScoreModel.qualificationPercentiles[group]};
+}
 function neetProfile(){
- const inputKind=$('#neet-input-mode').value,marks=inputKind==='marks'?n($('#neet-score').value):null,point=inputKind==='marks'?scoreEstimate('neet',marks):null;
- const rawRank=inputKind==='marks'?point?.rank??null:validRank($('#neet-rank').value),rankRange=inputKind==='marks'?point?.rankRange:exactRankRange(rawRank),rank=rankRange?.avgRank??null;
- return{inputKind,marks,rank,rankRange,point,error:rank===null?'Enter whole-number marks from 0 to 720 or a positive whole AIR.':''};
+ const inputKind=$('#neet-input-mode').value,entered=inputKind==='rank';
+ const difficulty=entered?'moderate':$('input[name="neet-difficulty"]:checked')?.value||'moderate';
+ const marks=entered?null:n($('#neet-score').value);
+ const category=$('#neet-category').value;
+ const point=entered?null:scoreEstimate('neet',marks,{difficulty});
+ const rankRange=entered?exactRankRange(validRank($('#neet-rank').value)):point?.rankRange??null;
+ const rank=rankRange?.avgRank??null;
+ const qualification=point?neetQualification(marks,category,difficulty):null;
+ return{inputKind,entered,difficulty,category,marks,rank,rankRange,qualification,error:rank===null?'Enter whole-number marks from 0 to 720 or a positive whole AIR.':''};
 }
 function neetTrajectoryModel(){
- const p=neetProfile(),evaluate=marks=>scoreEstimate('neet',marks,{allowFractional:true});
- return{label:'NEET UG · projected 2.35 million candidates',min:0,max:720,points:scoreCurve('neet'),evaluate,marks:p.error?null:p.marks,rank:p.rank,rankRange:p.rankRange,rankLabel:'AIR',entered:p.inputKind==='rank',inputKind:p.inputKind,
- summary:[stat('Score',p.marks===null?'Known AIR':p.marks+'/720','full-range continuous model'),stat(p.inputKind==='rank'?'Entered AIR range':'Estimated AIR range',rangeText(p.rankRange),rangeAverageText(p.rankRange)+(p.inputKind==='rank'?' · exact known rank':' · modeled spread')),stat('Category / PwD rank','Use AIR','MCC category cutoffs are compared with AIR; no category-rank conversion is assumed')],
- inputNote:p.error||(p.marks!==null&&(p.marks<135||p.marks>715)?'This score is in an extrapolated tail, not a published 2026 score/rank observation.':'Ties, paper difficulty and the candidate distribution affect the eventual AIR.'),
- caption:'2026 score/count references are scaled to an assumed 2.35 million candidates. Rank bands use at least ±12%, one-quarter of local one-mark rank density, or a 2√rank tie-spread floor, whichever is largest; this is not an NTA confidence interval. A smooth model fills every mark; ranks outside observed bands are extrapolations. State and category filters do not rescale AIR.',
- sources:[['NTA 2026 score counts','https://cdnbbsr.s3waas.gov.in/s37bc1ec1d9c3426357e69acd5bf320061/uploads/2026/07/20260716477215762.pdf'],['Score/rank analysis','https://medicine.careers360.com/articles/neet-result-marks-vs-rank']]};
+ const p=neetProfile(),{difficulty,qualification}=p,curve=neetScoreModel.curves[difficulty];
+ const evaluate=marks=>scoreEstimate('neet',marks,{difficulty,allowFractional:true});
+ const [firstObserved,lastObserved]=curve.publishedScoreRange;
+ const qualificationStat=qualification
+  ?stat('Qualification estimate',qualification.label,`${qualification.percentile}th percentile · modeled cutoff ${qualification.low}–${qualification.high}/720. Check the official scorecard.`)
+  :stat('Qualification',p.entered?'Check scorecard':'Enter a valid score',p.entered?'AIR alone does not confirm NEET qualification.':'');
+ return{
+  label:`NEET UG · ${NEET_DIFFICULTIES[difficulty]} (${curve.referenceYear} reference)`,
+  min:0,max:720,exploreStep:.25,points:scoreCurve('neet',{difficulty}),evaluate,marks:p.error?null:p.marks,rank:p.rank,rankRange:p.rankRange,rankLabel:'AIR',entered:p.entered,inputKind:p.inputKind,
+  summary:[stat('Score',p.entered?'Known AIR':p.error?'—':p.marks+'/720'),stat(p.entered?'Entered AIR':'Estimated AIR range',p.entered?rankfmt(p.rank):rangeText(p.rankRange),p.entered?'Official AIR input':rangeAverageText(p.rankRange)),qualificationStat],
+  emptyCollegeStat:qualification?.status==='below'?stat('Matching colleges','0','Rank estimate only · qualification needed.'):stat('Matching colleges','Run prediction','Submit to compare college scenarios.'),
+  inputNote:p.error||(p.entered?'The Moderate curve is shown for context; college matching uses your entered AIR unchanged.':
+   p.marks<firstObserved||p.marks>lastObserved?'This score is outside the reference year’s published anchor range. The rank band is modeled here.':'Ties and the score distribution can move the actual AIR.'),
+  caption:'Bands use historical evidence and a 2027 planning pool of 23.2–24.2 lakh (23.7 lakh midpoint), not a turnout forecast or statistical confidence interval. State and category filters do not rescale AIR.',
+  sources:[...curve.sources,['NEET eligibility bulletin',neetScoreModel.bulletin]]
+ };
 }
 function kcetProfile(){
  const exam=$('#kcet-exam').value,inputKind=$('#kcet-input-mode').value,board=n($('#kcet-board').value),marks=inputKind==='rank'?null:n($('#kcet-marks').value),point=inputKind==='rank'?null:scoreEstimate(exam,marks,{board});
@@ -764,7 +815,7 @@ function neetRoundOrder(record){const round=String(record.round||'').toLowerCase
 function chooseNeetCutoff(records){return [...records].sort((a,b)=>neetSeatQuotaPriority(a.cutoff)-neetSeatQuotaPriority(b.cutoff)||neetRoundOrder(b.cutoff)-neetRoundOrder(a.cutoff)||Number(b.cutoff.closingRank||0)-Number(a.cutoff.closingRank||0)||String(a.cutoff.seatQuota||'').localeCompare(String(b.cutoff.seatQuota||'')))[0]}
 function flattenNeetCutoffs(records){const grouped=new Map();for(const record of records)for(const cutoff of record.cutoffs||[]){const pool=cutoff.quota==='State'?'SQ':cutoff.quota,key=JSON.stringify([record.college,record.course,pool,cutoff.category]),previous=grouped.get(key),priority=c=>Number(c.status==='projected')*10000+Number(c.year||0);if(!previous||priority(cutoff)>priority(previous.cutoff))grouped.set(key,{record,cutoff,pool})}return [...grouped.values()].map(({record,cutoff,pool})=>{const {cutoffs,historicalCutoffs,...details}=record;return{...details,...cutoff,year:2027,projectionYear:2027,yearLabel:NEET_CUTOFF_LABEL,course:record.course,program:record.course,type:record.collegeType,counsellingQuota:pool,quota:pool}})}
 function syncNeetChoices(records){const saved=readChoices('neet');if(!Array.isArray(saved)||!saved.length)return;const rows=flattenNeetCutoffs(records),current=new Map(rows.map(r=>[makeId('neet',r),r])),aliases=new Map();for(const record of records)for(const alias of [record.college,record.sourceName,...(record.aliases||[]),...(record.historicalCutoffs||[]).map(c=>c.sourceCollege)].filter(Boolean))aliases.set(JSON.stringify([alias,record.course]),record.college);const seen=new Set(),updated=[];for(const old of saved){const college=aliases.get(JSON.stringify([old.college,old.course||old.program]))||old.college,key=makeId('neet',{...old,college}),row=current.get(key)||old;if(seen.has(key))continue;seen.add(key);updated.push(row)}writeChoices('neet',updated)}
-function renderTable(prefix,state,renderer){const q=($(`#${prefix}-search`)?.value||'').trim().toLowerCase(),chance=chanceFilter(prefix),maxFee=prefix==='neet'?n($('#neet-max-fee')?.value):null;let rows=state.rows.filter(r=>(!q||r._search.includes(q))&&(chance==='all'||r.chance===chance)&&(maxFee===null||(n(r.annualFeeNumeric)!==null&&n(r.annualFeeNumeric)<=maxFee)));const distanceSort=(a,b)=>(a._distance??Infinity)-(b._distance??Infinity);const descendingSort=key=>(a,b)=>{const x=n(a[key]),y=n(b[key]);return x===null?(y===null?distanceSort(a,b):1):y===null?-1:y-x||distanceSort(a,b)};if(prefix==='neet'){const sort=$('#neet-sort')?.value||'rank';if(sort==='fee')rows.sort((a,b)=>{const x=n(a.annualFeeNumeric),y=n(b.annualFeeNumeric);return x===null?(y===null?distanceSort(a,b):1):y===null?-1:x-y||distanceSort(a,b)});else if(sort==='stipend')rows.sort(descendingSort('stipendNumeric'));else if(sort==='bond')rows.sort((a,b)=>Number(Boolean(a.hasBond))-Number(Boolean(b.hasBond))||distanceSort(a,b));else rows.sort(distanceSort)}else{const sort=$(`#${prefix}-sort`)?.value||'rank';if(sort==='branch-lpa')rows.sort(descendingSort('branchAvgLpaNumeric'));else if(sort==='peak-lpa')rows.sort(descendingSort('highestLpaNumeric'));else rows.sort(state.bestRankSort??distanceSort)}const total=rows.length,collegeTotal=new Set(rows.map(r=>r.college)).size,eligibleCollegeTotal=new Set(rows.filter(r=>r.chance!=='Reference only').map(r=>r.college)).size,limit=prefix==='neet'?700:400;renderer(rows.slice(0,limit));const count=$(`#${prefix}-stats [data-college-count]`);if(count)count.textContent=eligibleCollegeTotal.toLocaleString();return {total,collegeTotal,eligibleCollegeTotal,shown:Math.min(total,limit)}}
+function renderTable(prefix,state,renderer){const q=($(`#${prefix}-search`)?.value||'').trim().toLowerCase(),chance=chanceFilter(prefix),maxFee=prefix==='neet'?n($('#neet-max-fee')?.value):null;let rows=state.rows.filter(r=>(!q||r._search.includes(q))&&(chance==='all'||r.chance===chance)&&(maxFee===null||(n(r.annualFeeNumeric)!==null&&n(r.annualFeeNumeric)<=maxFee)));const distanceSort=(a,b)=>(a._distance??Infinity)-(b._distance??Infinity);const descendingSort=key=>(a,b)=>{const x=n(a[key]),y=n(b[key]);return x===null?(y===null?distanceSort(a,b):1):y===null?-1:y-x||distanceSort(a,b)};if(prefix==='neet'){const sort=$('#neet-sort')?.value||'rank';if(sort==='fee')rows.sort((a,b)=>{const x=n(a.annualFeeNumeric),y=n(b.annualFeeNumeric);return x===null?(y===null?distanceSort(a,b):1):y===null?-1:x-y||distanceSort(a,b)});else if(sort==='stipend')rows.sort(descendingSort('stipendNumeric'));else if(sort==='bond')rows.sort((a,b)=>Number(Boolean(a.hasBond))-Number(Boolean(b.hasBond))||distanceSort(a,b));else rows.sort(compareNeetBestMatch)}else{const sort=$(`#${prefix}-sort`)?.value||'rank';if(sort==='branch-lpa')rows.sort(descendingSort('branchAvgLpaNumeric'));else if(sort==='peak-lpa')rows.sort(descendingSort('highestLpaNumeric'));else rows.sort(state.bestRankSort??distanceSort)}const total=rows.length,collegeTotal=new Set(rows.map(r=>r.college)).size,eligibleCollegeTotal=new Set(rows.filter(r=>r.chance!=='Reference only').map(r=>r.college)).size,limit=prefix==='neet'?700:400;renderer(rows.slice(0,limit));const count=$(`#${prefix}-stats [data-college-count]`);if(count)count.textContent=eligibleCollegeTotal.toLocaleString();return {total,collegeTotal,eligibleCollegeTotal,shown:Math.min(total,limit)}}
 function saveButton(prefix,r){const id=makeId(prefix,r),saved=readChoices(prefix).some(x=>makeId(prefix,x)===id);return `<button class="save-choice ${saved?'saved':''}" type="button" data-prefix="${prefix}" data-save-choice="${esc(id)}" aria-label="${saved?'Remove from':'Add to'} counseling choice list" aria-pressed="${saved}">${saved?'★ Shortlisted':'☆ + Shortlist'}</button>`}
 function rankChange(rank,closing){rank=n(rank);closing=n(closing);return rank&&closing?Math.abs(rank-closing)/closing:null}
 function dedupeJeeSeatRows(rows,selectedCategory){
@@ -854,6 +905,27 @@ function matchAdvancedRow(record,profile){
   rankBasis:label+(borderline?' (borderline)':estimated?' (estimate)':'')};
 }
 function attachSearch(r,prefix){r._search=[r.college,r.program,r.course,r.branch,r.city,r.state,r.quota,r.category,r.gender].filter(Boolean).join(' ').toLowerCase();return r}
+const neetMatchOrder={Safe:0,Moderate:0,Ambitious:1,'Outside range':2,'Reference only':3};
+function compareNeetBestMatch(a,b){
+ return neetMatchOrder[a.chance]-neetMatchOrder[b.chance]||a._distance-b._distance;
+}
+function matchNeetRow(record,profile){
+ if(profile.qualification?.status==='below')return null;
+ // Some legacy category proxies point at an unreserved seat even when the
+ // display route says AIQ. Do not turn those archived values into caste advantages.
+ if(record.model==='historical-category-proxy'&&record.categoryBasis?.startsWith('Category planning proxy')&&
+   /self.financed|deemed|management/i.test(record.historicalReference?.seatQuota||''))return null;
+ const closing=n(record.closingRank);
+ if(closing===null||closing<1)return null;
+ const {rank,rankRange}=profile;
+ const optimisticReachable=rankRange.minRank<=closing&&rank<=closing*1.35;
+ const chance=chanceFor(rank,closing);
+ if(chance==='Outside range'&&!optimisticReachable)return null;
+ const borderline=profile.qualification?.status==='borderline';
+ return attachSearch({...record,chance:borderline?'Reference only':chance,
+  _optimisticReachable:!borderline&&optimisticReachable&&rank>closing,
+  _distance:Math.abs(rank-closing)},'neet');
+}
 function matchCategory(dataValue,wanted){const x=String(dataValue||'').toUpperCase().trim(),w=String(wanted||'').toUpperCase().trim();return x===w||x.startsWith(`${w} `)||x.startsWith(`${w}(`)}
 function toggleInputs(select,sets){const apply=()=>{for(const [selector,values] of Object.entries(sets))$$(selector).forEach(el=>{el.hidden=!values.includes(select.value);el.querySelectorAll('input,select').forEach(input=>input.disabled=el.hidden);})};select.addEventListener('change',apply);apply()}
 function setupTwoStep(prefix,form,mode,directModes){const panel=$(`#${prefix}-result-panel`),view=$(`#${prefix}-view-colleges`),stats=$(`#${prefix}-stats`),submit=form.querySelector('button[type="submit"]'),direct=()=>directModes.includes(mode.value);function reset(){panel.hidden=true;view.disabled=true;stats.innerHTML='';submit.textContent=direct()?'Find colleges by known rank':'Estimate rank'}mode.addEventListener('change',reset);form.addEventListener('reset',()=>setTimeout(reset,0));view.addEventListener('click',()=>{if(view.disabled)return;panel.hidden=false;view.disabled=true;panel.scrollIntoView({behavior:'smooth',block:'start'})});reset();return{reset,complete(){if(direct()){panel.hidden=false;view.disabled=true}else{panel.hidden=true;view.disabled=false}}}}
@@ -1022,19 +1094,49 @@ async function initJee(){
 }
 async function initNeet(){
  const prefix='neet',form=$('#neet-form');if(!form)return;
- const state={rows:[],byId:new Map(),rank:null};let data;
- try{data=await load('neet-cutoffs.json');}catch(error){status($('#neet-result-note'),error.message);return;}
+ const state={rows:[],byId:new Map(),rank:null,borderline:false};let data;
+ try{
+  const [cutoffs,scores]=await Promise.all([load('neet-cutoffs.json'),load(NEET_SCORE_DATASET)]);
+  configureNeetScoreRanks(scores);data=cutoffs;
+ }catch(error){profileError(prefix,error.message);return;}
  syncNeetChoices(data.records);
  const allRows=flattenNeetCutoffs(data.records),mode=$('#neet-input-mode'),twoStep=setupTwoStep(prefix,form,mode,['rank']);
- toggleInputs(mode,{'.neet-marks-field':['marks'],'.neet-rank-field':['rank']});$('#neet-score').step='1';
- function draw(){const result=renderTable(prefix,state,rows=>renderCollegeCards(prefix,state,rows));status($('#neet-result-note'),result.collegeTotal.toLocaleString()+' colleges match the average AIR; optimistic rank-bound matches are marked. Category/state filters select seat rows; they do not rescale AIR.');return result;}
+ toggleInputs(mode,{'.neet-marks-field':['marks'],'.neet-rank-field':['rank']});
+ const scoreInput=$('#neet-score'),lowNote=$('#neet-low-score-note'),warning=$('#neet-qualification');
+ function updateMarksHints(){
+  const profile=neetProfile(),q=profile.qualification;
+  lowNote.hidden=!q||profile.marks>60;
+  if(lowNote.hidden)scoreInput.removeAttribute('aria-describedby');
+  else scoreInput.setAttribute('aria-describedby',lowNote.id);
+  warning.hidden=!q||q.status==='qualified';
+  if(warning.hidden)return;
+  status(warning.querySelector('strong'),q.label);
+  status(warning.querySelector('p'),q.status==='below'
+   ?'Your AIR estimate is shown, but college matches are withheld. NEET qualification is required for MBBS and BDS, including private management and deemed university seats.'
+   :'Your score is inside the modeled qualifying band. College rows are shown for reference only; private management and deemed university seats also require NEET qualification. Check your official scorecard.');
+ }
+ form.addEventListener('input',updateMarksHints);form.addEventListener('change',updateMarksHints);
+ updateMarksHints();
+ function draw(){
+  const result=renderTable(prefix,state,rows=>renderCollegeCards(prefix,state,rows));
+  const note=state.borderline?' colleges shown for reference only; qualification is uncertain.':' colleges in the rank comparison. Optimistic rank-bound matches are marked. Category and state filters do not rescale AIR.';
+  status($('#neet-result-note'),result.collegeTotal.toLocaleString()+note);
+  return result;
+ }
  setupSearchAndFilters(prefix,state,draw);initChoices(prefix,state);bindProfileInvalidation(form,state,twoStep);
  form.addEventListener('reset',()=>setTimeout(()=>{mode.dispatchEvent(new Event('change'));$('#neet-search').value='';$('#neet-max-fee').value='';$('#neet-sort').value='rank';$$('#neet-result-panel [data-chance-filter]').forEach(button=>button.classList.toggle('active',button.dataset.chanceFilter==='all'));},0));
  form.addEventListener('submit',event=>{
-  event.preventDefault();twoStep.reset();const profile=neetProfile(),category=$('#neet-category').value,stateName=$('#neet-state').value,quota=$('#neet-quota').value,course=$('#neet-course').value;
+  event.preventDefault();twoStep.reset();
+  const profile=neetProfile(),{category,qualification}=profile;
+  const stateName=$('#neet-state').value,quota=$('#neet-quota').value,course=$('#neet-course').value;
   if(profile.error){profileError(prefix,profile.error);return;}
+  if(qualification?.status==='below'){
+   state.rows=[];state.byId.clear();
+   return;
+  }
   if(quota==='SQ'&&!stateName){profileError(prefix,'Choose your domicile state to see state-quota scenarios.');return;}
   state.rank=profile.rank;
+  state.borderline=qualification?.status==='borderline';
   state.rows=allRows.flatMap(record=>{
    if(record.available===false||!['UR',category].includes(record.category)||record.rankBasis!=='NEET All India Rank'||n(record.closingRank)===null)return[];
    if(course==='BDS'&&record.course!=='BDS')return[];
@@ -1043,11 +1145,11 @@ async function initNeet(){
    if(course==='Deemed/Private'&&record.collegeType!=='Deemed / Private')return[];
    if(quota!=='all'&&record.counsellingQuota!==quota)return[];
    if(record.counsellingQuota==='SQ'&&(!stateName||normalizeState(record.state)!==normalizeState(stateName)))return[];
-   const closing=Number(record.closingRank),optimisticReachable=profile.rankRange.minRank<=closing,chance=chanceFor(profile.rank,closing);if(chance==='Outside range'&&!optimisticReachable)return[];
-   return[attachSearch({...record,chance,_optimisticReachable:optimisticReachable&&profile.rank>closing,_comparisonRank:profile.rank,_comparisonRange:profile.rankRange,_distance:Math.abs(profile.rank-closing)},prefix)];
+   const match=matchNeetRow(record,profile);
+   return match?[match]:[];
   });
   state.byId=new Map(state.rows.map(row=>[makeId(prefix,row),row]));const result=draw();
-  $('#neet-stats').innerHTML=stat('Matching colleges',result.eligibleCollegeTotal.toLocaleString(),'UR/open + selected category; AIR comparison');
+  $('#neet-stats').innerHTML=stat('Matching colleges',result.eligibleCollegeTotal.toLocaleString(),state.borderline?'Reference only · qualification uncertain.':'UR/open + selected category; AIR comparison');
   twoStep.complete();
  });
  setupRankTrajectory(prefix,form,neetTrajectoryModel);

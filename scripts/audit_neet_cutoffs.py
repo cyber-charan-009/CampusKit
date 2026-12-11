@@ -18,7 +18,7 @@ from pathlib import Path
 
 from append_neet_private_colleges import AIR, LABEL, ROOT, YEAR, identity, reference_for
 from import_neet_college_details import TOKEN_ALIASES
-from rebuild_neet_clean import CITY_ALIASES, normalize
+from rebuild_neet_clean import CITY_ALIASES, normalize, refresh_neet_proxies
 
 QUOTA_PREFIX = re.compile(
     r"^(?:(?:university quota|country quota|puducherry ut domicile|self finance all india|"
@@ -286,7 +286,7 @@ def retained_reference(row):
     return {key: copy.deepcopy(row[key]) for key in fields if key in row}
 
 
-def normalize_rows(record):
+def normalize_rows(record, has_tier_model=False):
     grouped = defaultdict(list)
     for row in record.get("cutoffs", []):
         grouped[(quota(row.get("quota")), row.get("category"))].append(row)
@@ -308,7 +308,7 @@ def normalize_rows(record):
             # A missing category may have a UR-derived planning proxy. Its
             # reference remains exact; its projected rank is a separate estimate.
             reference = row["historicalReference"]
-            if row.get("model") == "historical-category-proxy" and row.get("available", True):
+            if not has_tier_model and row.get("model") == "historical-category-proxy" and row.get("available", True):
                 factor = 1 if row.get("categoryBasis", "").startswith("Open competition") else {"UR": 1, "EWS": 1.08, "OBC": 1.20, "SC": 1.85, "ST": 2.10}.get(category, 1)
                 row["closingRank"] = max(1, round(reference["closingRank"] * factor))
             row.update(sourceYear=reference.get("year"), historicalClosingRank=reference.get("closingRank"),
@@ -348,8 +348,9 @@ def audit(before, fetched, evidence):
         record.setdefault("historicalCutoffs", []).append(row)
         added += 1
         added_by_year[str(row["year"])] += 1
+    has_tier_model = isinstance(output.get("meta", {}).get("projectionMethodology", {}).get("categories"), dict)
     for record in output["records"]:
-        normalize_rows(record)
+        normalize_rows(record, has_tier_model)
     # Keep unresolved fetched intervals as evidence without guessing their
     # college or adding another active course row to the roster.
     unresolved_rows = [copy.deepcopy(row) for row in fetched if (row["college"], row["course"]) not in matches]
@@ -402,6 +403,8 @@ def audit(before, fetched, evidence):
         "historical-category-proxy": "When exact category AIR is absent, a UR-based category scenario may remain. The underlying source rank/year remain exact in historicalReference; the proxy is not an observed category cutoff or guaranteed 2026 evidence.",
     })
     meta["cutoffAudit"] = {key: value for key, value in report.items() if key not in {"unmatchedSourceNames", "evidence"}}
+    if has_tier_model:
+        refresh_neet_proxies(output)
     return output, report
 
 

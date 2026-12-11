@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""Rebuild the NEET college roster from the supplied medical-college list.
+"""Refresh reserved-quota NEET planning proxies without changing sourced rows.
 
-Usage: python scripts/rebuild_neet_clean.py "path/to/Neet Colleges list.txt"
-
-The TXT supplies the roster and medical details. Existing sourced cutoff rows
-and the score-to-rank table are retained when the old dataset is available;
-this script never fabricates missing cutoffs or NIRF package values.
+Use --refresh-proxies on the published catalog. The positional TXT mode is the
+original initializer for a pre-projection roster. Neither writes the separately
+maintained score-rank model.
 """
 from __future__ import annotations
 
 import argparse
+from bisect import bisect_right
 import csv
 import json
 import re
+import tempfile
 import unicodedata
 from collections import Counter, defaultdict
 from datetime import date
@@ -21,6 +21,11 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 DATASET = ROOT / "data" / "neet-cutoffs.json"
+SCORE_DATASET = ROOT / "data" / "neet-score-ranks.json"
+AIR = "NEET All India Rank"
+RESERVED_CATEGORIES = ("EWS", "OBC", "SC", "ST")
+RESERVED_PROXY_MODELS = {"historical-category-proxy", "public-college-scenario", "bds-fee-tier-scenario"}
+GOVERNMENT_AI_SEATS = {"all india", "open seat quota", "govt quota", "government quota"}
 HEADER = ["College", "Course", "Internship Stipend", "Annual Fee", "Service Bond"]
 BOND_START = re.compile(
     r"^(?:no\b|(?:\d+\s*[-–]\s*)?\d+\s*(?:years?|yrs?|months?|mos?|days?)\b|"
@@ -395,18 +400,154 @@ def classify_college(
     return "Deemed / Private"
 
 
+def valid_score_model() -> dict[str, Any]:
+    model = json.loads(SCORE_DATASET.read_bytes())
+    for difficulty in ("moderate", "easy", "tough"):
+        score_curve = model["scenarios"][difficulty]
+        knots = score_curve["knots"]
+        if (not 28 <= len(knots) <= 35 or knots[0][0] != 0 or knots[-1][0] != 720
+                or any(not 1 <= low <= high <= score_curve["referenceAppeared"] for _, low, high in knots)
+                or any(x >= y or lo < next_lo or hi < next_hi
+                       for (x, lo, hi), (y, next_lo, next_hi) in zip(knots, knots[1:]))):
+            raise ValueError(f"Invalid {difficulty} NEET score model in {SCORE_DATASET}")
+    return model
+
+
+def proxy_base(row: dict[str, Any], open_row: dict[str, Any] | None) -> int | None:
+    """Return a comparable UR AIR only for an eligible unsourced reserved row."""
+    if (row.get("model") not in RESERVED_PROXY_MODELS or row.get("category") not in RESERVED_CATEGORIES
+            or not row.get("available", True) or row.get("rankBasis") != AIR
+            or row.get("projectionMethod") == "unchanged-historical-baseline"
+            or not row.get("categoryBasis", "").startswith("Category planning proxy")):
+        return None
+    aiq = row.get("quota") == "AIQ" and row.get("quotaLabel") == "AIQ / central counselling"
+    state = row.get("quota") == "SQ" and row.get("annualFeeBasis") == "State / government-quota fee"
+    if not (aiq or state):
+        return None
+    reference = row.get("historicalReference") or {}
+    if row["model"] == "historical-category-proxy":
+        if reference.get("category") != "UR" or reference.get("rankBasis", row["rankBasis"]) != AIR:
+            return None
+        if aiq and normalize(reference.get("seatQuota") or "") not in GOVERNMENT_AI_SEATS:
+            return None
+        base = reference.get("closingRank")
+    else:
+        if not open_row or not open_row.get("available", True) or open_row.get("rankBasis") != AIR:
+            return None
+        open_reference = open_row.get("historicalReference") or {}
+        if aiq and open_reference and normalize(open_reference.get("seatQuota") or "") not in GOVERNMENT_AI_SEATS:
+            return None
+        base = open_row.get("closingRank")
+    return base if isinstance(base, int) and base > 0 else None
+
+
+def reserved_air_knots(category_model: dict[str, Any], course: str, category: str) -> list[tuple[int, float]]:
+    knots = [(0, 0.0)]
+    for tier in category_model["tiers"][course]:
+        ur = tier["ur"]
+        projected = ur * tier["multipliers"][category]
+        if ur <= knots[-1][0] or projected < knots[-1][1] or projected < ur:
+            raise ValueError(f"Invalid NEET reserved AIR knots: {course} / {category}")
+        knots.append((ur, projected))
+    return knots
+
+
+def reserved_air(ur: int, knots: list[tuple[int, float]], ceiling: int) -> int:
+    # Interpolate AIR rather than the multiplier; a decreasing ratio must not
+    # make the reserved closing AIR improve as the corresponding UR AIR rises.
+    i = bisect_right(knots, (ur, float("inf"))) - 1
+    left_ur, left_air = knots[i]
+    if i == len(knots) - 1:
+        projected = left_air + ur - left_ur
+    else:
+        right_ur, right_air = knots[i + 1]
+        projected = left_air + (ur - left_ur) * (right_air - left_air) / (right_ur - left_ur)
+    return max(1, min(ceiling, round(projected)))
+
+
+def refresh_neet_proxies(dataset: dict[str, Any], category_model: dict[str, Any] | None = None) -> int:
+    meta = dataset["meta"]
+    methodology = meta["projectionMethodology"]
+    model = category_model if category_model is not None else methodology.get("categories")
+    if not isinstance(model, dict):
+        raise ValueError("No audited category tier model; supply --category-model on first refresh")
+    curves = {(course, category): reserved_air_knots(model, course, category)
+              for course in ("MBBS", "BDS") for category in RESERVED_CATEGORIES}
+    changed = 0
+    for record in dataset["records"]:
+        open_rows = {r["quota"]: r for r in record["cutoffs"] if r["category"] == "UR"}
+        for row in record["cutoffs"]:
+            base = proxy_base(row, open_rows.get(row["quota"]))
+            if base is None:
+                continue
+            category = row["category"]
+            closing = reserved_air(base, curves[record["course"], category], model["maxAIR"][category])
+            label = "Category planning proxy · MCC AIR tiers; verify seat availability and reservation"
+            if row["quota"] == "SQ":
+                label = "Category planning proxy · MCC pattern applied to SQ; verify the state subcategory and seat"
+            if (row["closingRank"], row["categoryBasis"]) != (closing, label):
+                changed += 1
+                row.update(closingRank=closing, categoryBasis=label)
+    methodology["categories"] = model
+    methodology["historical-category-proxy"] = (
+        "For a missing reserved category, use the comparable historical UR AIR with the applicable "
+        "rank tier. The source year and AIR remain exact in historicalReference; the estimated reserved "
+        "AIR is separate. Open competition receives no caste adjustment."
+    )
+    if "bds-fee-tier-scenario" in methodology:
+        methodology["bds-fee-tier-scenario"] = methodology["bds-fee-tier-scenario"].replace(
+            "Reserved-route category multipliers reuse the documented illustrative factors; no caste advantage is assumed for open management.",
+            "Supported government-quota SQ rows use the audited MCC BDS tier pattern; open management receives no caste adjustment.",
+        )
+    meta["scoreToRankNotice"] = (
+        "The predictor uses data/neet-score-ranks.json (2027 Tough, Moderate and Easy; 0–720). "
+        "The legacy 2025 scoreToRank table is retained for compatibility, not used in the predictor."
+    )
+    return changed
+
+
+def write_dataset(path: Path, dataset: dict[str, Any]) -> None:
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", newline="\n", dir=path.parent,
+                                         prefix=path.name + ".", suffix=".tmp", delete=False) as handle:
+            temporary = Path(handle.name)
+            json.dump(dataset, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("source", type=Path, help="the five-column college text file")
+    parser.add_argument("source", nargs="?", type=Path, help="the five-column initial college text file")
     parser.add_argument("--dataset", type=Path, default=DATASET, help="NEET dataset to rebuild")
+    parser.add_argument("--refresh-proxies", action="store_true", help="preserve the published roster and refresh only reserved AIR proxies")
+    parser.add_argument("--category-model", type=Path, help="optional model generated by audit_neet_category_ratios.py")
     args = parser.parse_args()
+
+    if args.refresh_proxies == bool(args.source):
+        parser.error("choose either --refresh-proxies or a roster TXT source")
+    old: dict[str, Any] = json.loads(args.dataset.read_bytes())
+    if args.refresh_proxies:
+        valid_score_model()
+        category_model = json.loads(args.category_model.read_bytes()) if args.category_model else None
+        changed = refresh_neet_proxies(old, category_model)
+        write_dataset(args.dataset, old)
+        print(f"Refreshed {changed:,} reserved NEET proxy rows. Historical rows and roster details were not rebuilt.")
+        return
+    if args.category_model:
+        parser.error("--category-model is only used by --refresh-proxies")
+    if old.get("meta", {}).get("activeCutoffYear"):
+        parser.error("the TXT initializer would discard projected catalog records; use --refresh-proxies for this dataset")
 
     with args.source.open(encoding="utf-8-sig", newline="") as handle:
         rows = list(csv.reader(handle))
     if not rows or rows[0] != HEADER:
         raise ValueError(f"expected source header: {','.join(HEADER)}")
 
-    old: dict[str, Any] = json.loads(args.dataset.read_text(encoding="utf-8"))
     score_to_rank = old.get("scoreToRank", old.get("scoreAir"))
     if not isinstance(score_to_rank, list) or len(score_to_rank) != 581:
         raise ValueError("the existing 720-to-140 score-to-rank table is missing or incomplete")
