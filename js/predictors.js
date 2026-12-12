@@ -785,37 +785,80 @@ function placementFor(prefix, record) {
 function placementSummary(report = {}) {
  return report.highestLpaDisplay?`<span class="placement-peak">${esc(report.highestLpaDisplay)}</span>`:'';
 }
-function medicalValue(value, kind='text') {
- if(value===null||value===undefined||String(value).trim()==='')return 'Data pending';
- if(typeof value==='number'&&Number.isFinite(value)){
-  if(kind==='money')return `₹${value.toLocaleString('en-IN')}/year`;
-  if(kind==='lpa')return `₹${value.toLocaleString('en-IN')} LPA`;
-  if(kind==='stipend')return `₹${value.toLocaleString('en-IN')}/month`;
- }
- return String(value);
+const NEET_FINANCIAL_FALLBACK='Verify on official college / counselling notice';
+function verifiedNeetFinancials(row) {
+ // A cutoff, eligibility or registry citation does not verify financial terms.
+ // Only field-level citations checked against the official notice count here.
+ const verified=field=>{
+  const source=row.financialSources?.[field];
+  return source && Number.isInteger(source.year) && /^https:\/\/\S+$/.test(source.url) ? row[field] : null;
+ };
+ const stipend=verified('internshipStipend'),bond=verified('serviceBond');
+ return {
+  annualFeeDisplay:verified('annualFeeDisplay'),
+  annualFeeNumeric:n(verified('annualFeeNumeric')),
+  internshipStipend:stipend,
+  stipendNumeric:stipend?n(row.stipendNumeric):null,
+  serviceBond:bond,
+  hasBond:bond&&typeof row.hasBond==='boolean'?row.hasBond:null,
+ };
+}
+function medicalValue(value) {
+ return value===null||value===undefined||String(value).trim()===''?NEET_FINANCIAL_FALLBACK:String(value);
 }
 function medicalCollegeSummary(details, includeStipend = true) {
- details=details||{};
- const bondClass=details.hasBond?'neet-bond-applies':'neet-no-bond';
- const bondLabel=details.hasBond?'Bond applies':'No Bond';
- const bond=`<span class="neet-college-metric neet-bond-badge ${bondClass}" title="${esc(details.serviceBond||'')}"><strong>Service Bond</strong> ${esc(bondLabel)} · ${esc(medicalValue(details.serviceBond))}</span>`;
+ const bondClass=details.hasBond===null?'':details.hasBond?' neet-bond-applies':' neet-no-bond';
+ const bond=`<span class="neet-college-metric neet-bond-badge${bondClass}"><strong>Service Bond</strong> ${esc(medicalValue(details.serviceBond))}</span>`;
  const stipend=includeStipend?`<span class="neet-college-metric"><strong>Internship Stipend</strong> ${esc(medicalValue(details.internshipStipend))}</span>`:'';
- return `<span class="neet-college-summary">${stipend}<span class="neet-college-metric"><strong>Annual Fee · supplied fee schedule</strong> ${esc(medicalValue(details.annualFeeDisplay))}</span>${bond}</span>`;
+ return `<span class="neet-college-summary">${stipend}<span class="neet-college-metric"><strong>Fee schedule</strong> ${esc(medicalValue(details.annualFeeDisplay))}</span>${bond}</span>`;
 }
 function downloadCsv(prefix,items){if(!items.length)return;if(prefix==='neet'){downloadNeetCsv(items);return}const cols=['priority','college','program','quota','category','closingRank','collegeHighestPackage','collegeHighestLpaNumeric','branchAveragePackage','branchAvgLpaNumeric','placementSource','source'];const lines=[cols.join(','),...items.map((x,i)=>{const placement=placementFor(prefix,x);return[i+1,x.college,x.program||x.course,x.quota,x.category,x.closingRank,placement.highestLpaDisplay,placement.highestLpaNumeric,x.branchAvgLpa,x.branchAvgLpaNumeric,placement.placementSource,x.source].map(csvValue).join(',')})];const url=URL.createObjectURL(new Blob(['\ufeff'+lines.join('\r\n')],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download=`campuskit-${prefix}-choice-list.csv`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
-function downloadNeetCsv(items){const cols=['priority','college','state','city','course','collegeType','quota','category','cutoffLabel','projectedClosingAIR','historicalSourceYear','exactHistoricalClosingRank','model','internshipStipend','annualFeeDisplay','applicableAnnualFee','serviceBond','eligibilityNote','historicalSource'];const lines=[cols.join(','),...items.map((x,i)=>[i+1,x.college,x.state,x.city,x.course,x.collegeType,x.quotaLabel||x.counsellingQuota,x.category,NEET_CUTOFF_LABEL,x.closingRank,x.sourceYear??x.historicalReference?.year,x.historicalClosingRank??x.historicalReference?.closingRank,x.model,x.internshipStipend,x.annualFeeDisplay,x.annualFeeNumeric,x.serviceBond,x.eligibilityNote,x.historicalReference?.source||x.source].map(csvValue).join(','))];const url=URL.createObjectURL(new Blob(['\ufeff'+lines.join('\r\n')],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='campuskit-neet-choice-list.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
+function downloadNeetCsv(items){
+ const columns=['priority','college','state','city','course','collegeType','quota','category','cutoffLabel','projectedClosingAIR','historicalSourceYear','exactHistoricalClosingRank','model','internshipStipend','annualFeeDisplay','applicableAnnualFee','serviceBond','eligibilityNote','historicalSource','historicalSourceRound'];
+ const lines=[columns.join(','),...items.map((row,i)=>{
+  const financial=verifiedNeetFinancials(row),reference=row.historicalReference;
+  return [i+1,row.college,row.state,row.city,row.course,row.collegeType,row.quotaLabel||row.counsellingQuota,row.category,NEET_CUTOFF_LABEL,row.closingRank,row.sourceYear??reference?.year,row.historicalClosingRank??reference?.closingRank,row.model,medicalValue(financial.internshipStipend),medicalValue(financial.annualFeeDisplay),financial.annualFeeNumeric,medicalValue(financial.serviceBond),row.eligibilityNote,reference?.source||row.source,reference?.round].map(csvValue).join(',');
+ })];
+ const url=URL.createObjectURL(new Blob(['\ufeff'+lines.join('\r\n')],{type:'text/csv;charset=utf-8'}));
+ const link=document.createElement('a');link.href=url;link.download='campuskit-neet-choice-list.csv';link.click();
+ setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
 function renderChoices(prefix){const items=readChoices(prefix),box=$(`#${prefix}-choice-list`),count=$(`#${prefix}-choice-count`);if(count)count.textContent=`${items.length} saved`;if(!box)return;box.innerHTML=items.length?items.map((x,i)=>`<div class="choice-item"><span class="choice-index">${i+1}</span><span><strong>${esc(x.college)}</strong><br><span class="small">${esc(x.program||x.course||'')} · ${esc(prefix==='neet'?(x.quotaLabel||x.quota):x.quota||'')} · ${esc(x.category||'')}</span>${prefix==='neet'?`<br><span class="small">${esc(NEET_CUTOFF_LABEL)} · ${x.available===false?'Route / intake unconfirmed':`AIR ${rankfmt(x.closingRank)}`}</span>`:''}</span><span class="choice-actions"><button type="button" data-choice-move="${i}" data-dir="-1" aria-label="Move up" ${i===0?'disabled':''}>↑</button><button type="button" data-choice-move="${i}" data-dir="1" aria-label="Move down" ${i===items.length-1?'disabled':''}>↓</button><button type="button" data-choice-remove="${i}" aria-label="Remove">×</button></span></div>`).join(''):'<p class="empty-state">No courses saved yet. Use ☆ in a course card to add choices.</p>'}
 function initChoices(prefix,state){renderChoices(prefix);const box=$(`#${prefix}-choice-list`);box?.addEventListener('click',e=>{const move=e.target.closest('[data-choice-move]'),remove=e.target.closest('[data-choice-remove]');let a=readChoices(prefix);if(move){const i=+move.dataset.choiceMove,j=i+(+move.dataset.dir);if(j>=0&&j<a.length)[a[i],a[j]]=[a[j],a[i]];writeChoices(prefix,a);renderChoices(prefix)}if(remove){a.splice(+remove.dataset.choiceRemove,1);writeChoices(prefix,a);renderChoices(prefix)}});$(`#${prefix}-export-csv`)?.addEventListener('click',()=>downloadCsv(prefix,readChoices(prefix)));$(`#${prefix}-clear-choices`)?.addEventListener('click',()=>{writeChoices(prefix,[]);renderChoices(prefix)});$("[data-print-choices='"+prefix+"']")?.addEventListener('click',()=>{document.body.classList.add('campuskit-print-choices');window.print();setTimeout(()=>document.body.classList.remove('campuskit-print-choices'),1000)});document.body.addEventListener('click',e=>{const b=e.target.closest(`[data-save-choice][data-prefix="${prefix}"]`);if(!b)return;const rec=state.byId.get(b.dataset.saveChoice);if(!rec)return;let list=readChoices(prefix);const id=makeId(prefix,rec),at=list.findIndex(x=>makeId(prefix,x)===id);if(at>=0)list.splice(at,1);else list.push(rec);writeChoices(prefix,list);renderChoices(prefix);b.classList.toggle('saved',at<0);b.textContent=at<0?'★ Shortlisted':'☆ + Shortlist';b.setAttribute('aria-pressed',at<0?'true':'false');b.setAttribute('aria-label',at<0?'Remove from counseling choice list':'Add to counseling choice list')})}
 function chanceFilter(prefix){return $(`[data-chance-filter].active`)?.dataset.chanceFilter||'all'}
 function setupSearchAndFilters(prefix,state,draw){const q=$(`#${prefix}-search`);q?.addEventListener('input',draw);$$(`[data-chance-filter]`).forEach(b=>b.addEventListener('click',()=>{const group=b.closest('.chance-filters');group?.querySelectorAll('[data-chance-filter]').forEach(x=>x.classList.toggle('active',x===b));draw()}));if(prefix==='neet'){const sort=$('#neet-sort'),fee=$('#neet-max-fee');sort?.addEventListener('change',draw);fee?.addEventListener('input',draw)}else $(`#${prefix}-sort`)?.addEventListener('change',draw)}
 function formatTrend(rec,year){const currentYear=Number(rec.year)||2025,previousYear=Number(rec.previousYear)||year||currentYear-1;if(rec.previousYearClosingRank)return `${previousYear} ${rankfmt(rec.previousYearClosingRank)} → ${currentYear} ${rankfmt(rec.closingRank)}`;return `${currentYear} cutoff reference`}
-function neetTrendMarkup(rec){const reference=rec.historicalReference,exact=rec.projectionMethod==='unchanged-historical-baseline',basis=reference?(exact?`Based on ${reference.year} counselling · source AIR ${rankfmt(reference.closingRank)} retained exactly`:`Category scenario using ${reference.year} reference · not an observed category cutoff`):'Planning assumption · no matching historical cutoff';return `<span class="trend trend-na cutoff-projection-badge" title="${esc(basis)}">${esc(NEET_CUTOFF_LABEL)}</span>`}
+function neetTrendMarkup(rec){
+ const reference=rec.historicalReference;
+ const badge='<span class="trend trend-na cutoff-projection-badge">'+NEET_CUTOFF_LABEL+'</span>';
+ if(!reference)return badge+' <span class="small">Planning assumption · no matching historical AIR</span>';
+ const exact=rec.projectionMethod==='unchanged-historical-baseline';
+ const round=String(reference.round||'').trim();
+ const source=[reference.year,round,reference.source].filter(Boolean).join(' · ');
+ const basis=exact?'Exact historical AIR':'Proxy anchor (not this category’s observed AIR)';
+ return badge+' <span class="small">'+esc(basis+' '+rankfmt(reference.closingRank)+' · '+source)+'</span>';
+}
 function neetSeatQuotaPriority(record){const seat=String(record.seatQuota||'').toLowerCase().replace(/[^a-z0-9]+/g,' ').trim();if(['all india','open seat quota','govt quota','government quota'].some(x=>seat.includes(x)))return 0;if(['deemed paid','self financed merit'].some(x=>seat.includes(x)))return 1;if(seat.includes('management quota'))return 3;if(['employees state insurance','esi','nri','foreign'].some(x=>seat.includes(x)))return 4;return 2}
 function neetRoundOrder(record){const round=String(record.round||'').toLowerCase();if(round.includes('stray'))return 100;if(round.includes('mop'))return 90;return Number(round.match(/round\s*(\d+)/)?.[1])||0}
 function chooseNeetCutoff(records){return [...records].sort((a,b)=>neetSeatQuotaPriority(a.cutoff)-neetSeatQuotaPriority(b.cutoff)||neetRoundOrder(b.cutoff)-neetRoundOrder(a.cutoff)||Number(b.cutoff.closingRank||0)-Number(a.cutoff.closingRank||0)||String(a.cutoff.seatQuota||'').localeCompare(String(b.cutoff.seatQuota||'')))[0]}
-function flattenNeetCutoffs(records){const grouped=new Map();for(const record of records)for(const cutoff of record.cutoffs||[]){const pool=cutoff.quota==='State'?'SQ':cutoff.quota,key=JSON.stringify([record.college,record.course,pool,cutoff.category]),previous=grouped.get(key),priority=c=>Number(c.status==='projected')*10000+Number(c.year||0);if(!previous||priority(cutoff)>priority(previous.cutoff))grouped.set(key,{record,cutoff,pool})}return [...grouped.values()].map(({record,cutoff,pool})=>{const {cutoffs,historicalCutoffs,...details}=record;return{...details,...cutoff,year:2027,projectionYear:2027,yearLabel:NEET_CUTOFF_LABEL,course:record.course,program:record.course,type:record.collegeType,counsellingQuota:pool,quota:pool}})}
+function flattenNeetCutoffs(records){
+ const grouped=new Map();
+ const priority=cutoff=>Number(cutoff.status==='projected')*10000+Number(cutoff.year||0);
+ for(const record of records)for(const cutoff of record.cutoffs||[]){
+  const pool=cutoff.quota==='State'?'SQ':cutoff.quota;
+  const key=JSON.stringify([record.college,record.course,pool,cutoff.category]),previous=grouped.get(key);
+  if(!previous||priority(cutoff)>priority(previous.cutoff))grouped.set(key,{record,cutoff,pool});
+ }
+ return [...grouped.values()].map(({record,cutoff,pool})=>{
+  const {cutoffs,historicalCutoffs,...details}=record;
+  // The applicable fee must be sourced for this seat route, not inferred from the college's full schedule.
+  const financialSources={...details.financialSources,annualFeeNumeric:cutoff.financialSources?.annualFeeNumeric};
+  const row={...details,...cutoff,financialSources,year:2027,projectionYear:2027,yearLabel:NEET_CUTOFF_LABEL,course:record.course,program:record.course,type:record.collegeType,counsellingQuota:pool,quota:pool};
+  return {...row,...verifiedNeetFinancials(row)};
+ });
+}
 function syncNeetChoices(records){const saved=readChoices('neet');if(!Array.isArray(saved)||!saved.length)return;const rows=flattenNeetCutoffs(records),current=new Map(rows.map(r=>[makeId('neet',r),r])),aliases=new Map();for(const record of records)for(const alias of [record.college,record.sourceName,...(record.aliases||[]),...(record.historicalCutoffs||[]).map(c=>c.sourceCollege)].filter(Boolean))aliases.set(JSON.stringify([alias,record.course]),record.college);const seen=new Set(),updated=[];for(const old of saved){const college=aliases.get(JSON.stringify([old.college,old.course||old.program]))||old.college,key=makeId('neet',{...old,college}),row=current.get(key)||old;if(seen.has(key))continue;seen.add(key);updated.push(row)}writeChoices('neet',updated)}
-function renderTable(prefix,state,renderer){const q=($(`#${prefix}-search`)?.value||'').trim().toLowerCase(),chance=chanceFilter(prefix),maxFee=prefix==='neet'?n($('#neet-max-fee')?.value):null;let rows=state.rows.filter(r=>(!q||r._search.includes(q))&&(chance==='all'||r.chance===chance)&&(maxFee===null||(n(r.annualFeeNumeric)!==null&&n(r.annualFeeNumeric)<=maxFee)));const distanceSort=(a,b)=>(a._distance??Infinity)-(b._distance??Infinity);const descendingSort=key=>(a,b)=>{const x=n(a[key]),y=n(b[key]);return x===null?(y===null?distanceSort(a,b):1):y===null?-1:y-x||distanceSort(a,b)};if(prefix==='neet'){const sort=$('#neet-sort')?.value||'rank';if(sort==='fee')rows.sort((a,b)=>{const x=n(a.annualFeeNumeric),y=n(b.annualFeeNumeric);return x===null?(y===null?distanceSort(a,b):1):y===null?-1:x-y||distanceSort(a,b)});else if(sort==='stipend')rows.sort(descendingSort('stipendNumeric'));else if(sort==='bond')rows.sort((a,b)=>Number(Boolean(a.hasBond))-Number(Boolean(b.hasBond))||distanceSort(a,b));else rows.sort(compareNeetBestMatch)}else{const sort=$(`#${prefix}-sort`)?.value||'rank';if(sort==='branch-lpa')rows.sort(descendingSort('branchAvgLpaNumeric'));else if(sort==='peak-lpa')rows.sort(descendingSort('highestLpaNumeric'));else rows.sort(state.bestRankSort??distanceSort)}const total=rows.length,collegeTotal=new Set(rows.map(r=>r.college)).size,eligibleCollegeTotal=new Set(rows.filter(r=>r.chance!=='Reference only').map(r=>r.college)).size,limit=prefix==='neet'?700:400;renderer(rows.slice(0,limit));const count=$(`#${prefix}-stats [data-college-count]`);if(count)count.textContent=eligibleCollegeTotal.toLocaleString();return {total,collegeTotal,eligibleCollegeTotal,shown:Math.min(total,limit)}}
+function renderTable(prefix,state,renderer){const q=($(`#${prefix}-search`)?.value||'').trim().toLowerCase(),chance=chanceFilter(prefix),maxFee=prefix==='neet'&&!$('#neet-max-fee')?.disabled?n($('#neet-max-fee')?.value):null;let rows=state.rows.filter(r=>(!q||r._search.includes(q))&&(chance==='all'||r.chance===chance)&&(maxFee===null||(n(r.annualFeeNumeric)!==null&&n(r.annualFeeNumeric)<=maxFee)));const distanceSort=(a,b)=>(a._distance??Infinity)-(b._distance??Infinity);const descendingSort=key=>(a,b)=>{const x=n(a[key]),y=n(b[key]);return x===null?(y===null?distanceSort(a,b):1):y===null?-1:y-x||distanceSort(a,b)};if(prefix==='neet'){const sort=$('#neet-sort')?.value||'rank';if(sort==='fee')rows.sort((a,b)=>{const x=n(a.annualFeeNumeric),y=n(b.annualFeeNumeric);return x===null?(y===null?distanceSort(a,b):1):y===null?-1:x-y||distanceSort(a,b)});else if(sort==='stipend')rows.sort(descendingSort('stipendNumeric'));else if(sort==='bond')rows.sort((a,b)=>(a.hasBond===null?2:Number(a.hasBond))-(b.hasBond===null?2:Number(b.hasBond))||distanceSort(a,b));else rows.sort(compareNeetBestMatch)}else{const sort=$(`#${prefix}-sort`)?.value||'rank';if(sort==='branch-lpa')rows.sort(descendingSort('branchAvgLpaNumeric'));else if(sort==='peak-lpa')rows.sort(descendingSort('highestLpaNumeric'));else rows.sort(state.bestRankSort??distanceSort)}const total=rows.length,collegeTotal=new Set(rows.map(r=>r.college)).size,eligibleCollegeTotal=new Set(rows.filter(r=>r.chance!=='Reference only').map(r=>r.college)).size,limit=prefix==='neet'?700:400;renderer(rows.slice(0,limit));const count=$(`#${prefix}-stats [data-college-count]`);if(count)count.textContent=eligibleCollegeTotal.toLocaleString();return {total,collegeTotal,eligibleCollegeTotal,shown:Math.min(total,limit)}}
 function saveButton(prefix,r){const id=makeId(prefix,r),saved=readChoices(prefix).some(x=>makeId(prefix,x)===id);return `<button class="save-choice ${saved?'saved':''}" type="button" data-prefix="${prefix}" data-save-choice="${esc(id)}" aria-label="${saved?'Remove from':'Add to'} counseling choice list" aria-pressed="${saved}">${saved?'★ Shortlisted':'☆ + Shortlist'}</button>`}
 function rankChange(rank,closing){rank=n(rank);closing=n(closing);return rank&&closing?Math.abs(rank-closing)/closing:null}
 function dedupeJeeSeatRows(rows,selectedCategory){
@@ -957,7 +1000,7 @@ function renderCollegeCards(prefix,state,rows){
    const courseKey=String(r.program||r.course||r.branch||'').toUpperCase();let courseMedicalSummary='';
    if(prefix==='neet'&&courseKinds.size>1&&!seenMedicalCourses.has(courseKey)){courseMedicalSummary=medicalCollegeSummary(r,stipends.length>1);seenMedicalCourses.add(courseKey)}
    const branchPlacement=prefix==='neet'?'':`<div class="course-package"><span class="small">Branch Avg LPA</span><strong>${esc(r.branchAvgLpa?r.branchAvgLpa.replace(/^Avg:\s*/i,''):'Not listed')}</strong></div>`;
-   const medicalNotes=prefix==='neet'?`<span class="small">${esc(r.categoryBasis||'')}</span><span class="small">${esc(r.eligibilityNote||'')}</span><span class="small">${esc(r.annualFeeBasis||'Applicable annual fee')}: ${esc(medicalValue(r.annualFeeNumeric,'money'))}</span>`:'';
+   const medicalNotes=prefix==='neet'?`<span class="small">${esc(r.categoryBasis||'')}</span><span class="small">${esc(r.eligibilityNote||'')}</span><span class="small">${esc(r.annualFeeNumeric===null?'Applicable annual fee':r.annualFeeBasis||'Applicable annual fee')}: ${esc(r.annualFeeNumeric===null?NEET_FINANCIAL_FALLBACK:'₹'+r.annualFeeNumeric.toLocaleString('en-IN')+'/year')}</span>`:'';
    return `<article class="${prefix==='neet'?'course-row':'course-row engineering-course-row'}"><div class="course-main"><strong>${esc(r.program||r.course||r.branch||'Course not named')}</strong><span class="small">${esc(r.branch||r.course||'')} · ${esc(collegeQuota(r,prefix))} · ${esc((prefix==='jee'?jeeSeatType(r.category)?.replace(/-PwD$/,' (PwD)'):r.category)||r.category||'Category not published')}${r.gender?` · ${esc(r.gender)}`:''}${r.rankBasis?` · ${esc(r.rankBasis)}`:''}</span>${medicalNotes}</div><div class="course-rank"><span class="small">${prefix==='neet'?'Projected closing AIR':'Closing rank'}</span><strong>${rankfmt(r.closingRank)}${prefix==='jee'&&r.instituteType==='IIT'&&r.isPreparatory?'P':''}</strong></div>${branchPlacement}<div class="course-probability">${prefix==='neet'?`${badge(r.chance)}${r._optimisticReachable?'<strong class="small">Optimistic rank bound reaches this cutoff</strong>':''}`:probabilityMarkup(r._comparisonRank??state.rank,r.closingRank,r.chance,r._optimisticReachable,r._conservativeCategory)}</div><div class="course-insights">${courseMedicalSummary}<span>${prefix==='neet'?neetTrendMarkup(r):trendMarkup(r)}</span></div><div class="course-save">${saveButton(prefix,r)}</div></article>`
   }).join('')}</div></details>`
  }).join('');
@@ -1101,6 +1144,13 @@ async function initNeet(){
  }catch(error){profileError(prefix,error.message);return;}
  syncNeetChoices(data.records);
  const allRows=flattenNeetCutoffs(data.records),mode=$('#neet-input-mode'),twoStep=setupTwoStep(prefix,form,mode,['rank']);
+ const offeredRows=allRows.filter(row=>row.available!==false);
+ const sortFields={fee:'annualFeeNumeric',stipend:'stipendNumeric',bond:'hasBond'};
+ for(const [sort,field] of Object.entries(sortFields)){
+  const enabled=offeredRows.some(row=>row[field]!==null);
+  $('#neet-sort option[value="'+sort+'"]').disabled=!enabled;
+  if(sort==='fee')$('#neet-max-fee').disabled=!enabled;
+ }
  toggleInputs(mode,{'.neet-marks-field':['marks'],'.neet-rank-field':['rank']});
  const scoreInput=$('#neet-score'),lowNote=$('#neet-low-score-note'),warning=$('#neet-qualification');
  function updateMarksHints(){

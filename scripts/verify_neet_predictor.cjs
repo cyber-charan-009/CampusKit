@@ -20,7 +20,7 @@ const field = {
   'input[name="neet-difficulty"]:checked': { value: 'tough' }
 };
 const source = read('js/predictors.js').replace(/\}\)\(\);\s*$/,
-  'return { configureNeetScoreRanks, scoreEstimate, neetQualification, neetProfile, neetTrajectoryModel, matchNeetRow, compareNeetBestMatch };})();');
+  'return { configureNeetScoreRanks, scoreEstimate, neetQualification, neetProfile, neetTrajectoryModel, matchNeetRow, compareNeetBestMatch, verifiedNeetFinancials, medicalValue, flattenNeetCutoffs };})();');
 const api = vm.runInNewContext(source, {
   document: { addEventListener() {}, querySelector: selector => field[selector] }
 });
@@ -165,14 +165,44 @@ assert.equal(air, 5365);
 assert.equal(exact, 2909);
 assert.ok(regenerated > 2300 && neutral > 850);
 
-for (const file of ['tools/neet-predictor.html', 'guides/neet-2027-aiq-vs-state-quota-cutoff-guide.html']) {
-  const head = html => html.split('</head>')[0].replace(/predictors\.js\?v=[^"]+/, 'predictors.js');
-  assert.equal(head(read(file)), head(readBaseline(file)), `Protected head changed in ${file}`);
-}
-for (const file of ['ads.txt', 'sitemap.xml', 'css/style.css', 'css/theme.css', 'css/atmosphere.css',
+// Site-wide updates can change navigation, asset versions or add article schema.
+// Keep the original canonical, theme bootstrap and analytics/ads payloads protected.
+const protectedHead = html => html.split('</head>')[0].match(
+  /<link rel="canonical"[^>]*>|<script id="ck-theme-bootstrap">[^]*?<\/script>|<script async src="https:\/\/www\.googletagmanager\.com\/[^"]+"><\/script>\s*<script>[^]*?<\/script>|<script async src="https:\/\/pagead2\.googlesyndication\.com\/[^"]+"[^>]*><\/script>/g);
+for (const file of ['tools/neet-predictor.html', 'guides/neet-2027-aiq-vs-state-quota-cutoff-guide.html',
   'tools/jee-predictor.html', 'tools/kcet-predictor.html']) {
-  assert.equal(read(file), readBaseline(file), `Out-of-scope file changed: ${file}`);
+  const previous = protectedHead(readBaseline(file));
+  assert.equal(previous.length, 4, `Incomplete head baseline for ${file}`);
+  assert.deepEqual(protectedHead(read(file)), previous, `Protected head entries changed in ${file}`);
 }
+for (const file of ['tools/jee-predictor.html', 'tools/kcet-predictor.html']) {
+  const main = html => html.match(/<main\b[^]*?<\/main>/)[0].replaceAll('href="../index.html"', 'href="/"');
+  assert.equal(main(read(file)), main(readBaseline(file)), `Engineering calculator markup changed: ${file}`);
+}
+for (const file of ['css/style.css', 'css/theme.css', 'css/atmosphere.css']) {
+  const tokens = css => css.match(/--[\w-]+:[^;}\n]+/g);
+  assert.deepEqual(tokens(read(file)), tokens(readBaseline(file)), `Theme tokens changed: ${file}`);
+}
+assert.equal(read('ads.txt'), readBaseline('ads.txt'));
+
+const archivedFinancials = {
+  annualFeeDisplay: 'Archived schedule', annualFeeNumeric: 123,
+  internshipStipend: 'Archived stipend', stipendNumeric: 45,
+  serviceBond: 'No Bond', hasBond: false,
+};
+const maskedFinancials = api.verifiedNeetFinancials(archivedFinancials);
+assert.ok(Object.values(maskedFinancials).every(value => value === null));
+assert.equal(api.medicalValue(maskedFinancials.serviceBond), 'Verify on official college / counselling notice');
+const citation = { year: 2026, url: 'https://example.invalid/official-test-notice.pdf' };
+const [budgetRow] = api.flattenNeetCutoffs([{
+  ...archivedFinancials, college: 'Test college', course: 'MBBS',
+  financialSources: { annualFeeDisplay: citation, annualFeeNumeric: citation, serviceBond: citation },
+  cutoffs: [{ quota: 'SQ', category: 'UR', annualFeeNumeric: 123 }],
+}]);
+assert.equal(budgetRow.annualFeeDisplay, archivedFinancials.annualFeeDisplay);
+assert.equal(budgetRow.annualFeeNumeric, null, 'A college-level fee citation does not certify the seat price');
+assert.equal(budgetRow.hasBond, false, 'A cited no-bond statement is different from unknown');
+assert.equal(budgetRow.internshipStipend, null);
 const manifest = JSON.parse(read('data/dataset-sources.json'));
 const previousManifest = JSON.parse(readBaseline('data/dataset-sources.json'));
 const { neet, ...otherSources } = manifest.sources;

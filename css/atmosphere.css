@@ -607,13 +607,6 @@ body.home .tool-card .category-label {
   background: transparent;
 }
 
-body.home .ad-slot {
-  border-style: solid;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  font-size: 0.68rem;
-}
-
 @keyframes rise {
   from { opacity: 0; transform: translateY(16px); }
   to { opacity: 1; transform: none; }

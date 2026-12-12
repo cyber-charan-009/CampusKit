@@ -1,0 +1,18 @@
+# GitHub Pages / Jekyll 3.9: keep the build inputs and audits out of the site.
+# Runtime datasets and all public pages and assets must remain published.
+exclude:
+  - AGENTS.md
+  - reports
+  - scripts
+  - .venv
+  - .vscode
+  - .gitignore
+  - requirements.txt
+  - README.md
+  - Gemfile
+  - Gemfile.lock
+  - node_modules
+  - vendor
+  - .sass-cache
+  - .jekyll-cache
+  - .jekyll-metadata

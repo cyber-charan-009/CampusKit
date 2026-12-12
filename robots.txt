@@ -1,4 +1,18 @@
+# Default crawler access policy
 User-agent: *
 Allow: /
+Disallow: /scripts/
+Disallow: /reports/
+Disallow: /AGENTS.md
+
+# Google Search and advertising crawlers use this specific group.
+User-agent: Googlebot
+User-agent: Mediapartners-Google
+User-agent: Google-Display-Ads-Bot
+User-agent: AdsBot-Google
+Allow: /
+Disallow: /scripts/
+Disallow: /reports/
+Disallow: /AGENTS.md
 
 Sitemap: https://campuskit.live/sitemap.xml

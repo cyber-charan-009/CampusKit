@@ -47,7 +47,8 @@
 
   /* One inert architectural backdrop for every CampusKit page. */
   function ambientBackground() {
-    if ($('#ck-ambient-3d')) return;
+    const stage = $('#ck-ambient-3d');
+    if (!stage || stage.firstElementChild) return;
     const body = document.body;
     const home = body.classList.contains('flagship-home');
     const categories = new Set(['predictors', 'career', 'studio', 'campus', 'editorial']);
@@ -63,10 +64,6 @@
     const category = inferCategory();
     const chapterCategories = { '01': 'predictors', '02': 'career', '03': 'studio', '04': 'campus' };
     const chapters = home ? $$('.story-chapter[data-chapter]') : [];
-    const stage = document.createElement('div');
-    stage.id = 'ck-ambient-3d';
-    stage.setAttribute('aria-hidden', 'true');
-    stage.setAttribute('inert', '');
     stage.dataset.scene = home ? 'hero' : category;
     stage.dataset.category = category;
     body.dataset.category = category;
@@ -77,11 +74,10 @@
       '<div class="ck-a-sculpture ck-a-rank">' + Array.from({length:4}, (_, i) => '<span class="ck-a-prism" style="--i:' + i + '">' + Array.from({length:3}, (_, j) => '<i class="ck-a-prism-face" style="--face:' + j + '"></i>').join('') + '</span>').join('') + '</div>' +
       '<div class="ck-a-sculpture ck-a-blueprint">' + Array.from({length:3}, (_, i) => '<span class="ck-a-sheet" style="--i:' + i + '"><i></i><i></i><i></i></span>').join('') + '</div>' +
       '<div class="ck-a-sculpture ck-a-aperture">' + rings(4) + '</div>' +
-      '<div class="ck-a-sculpture ck-a-campus">' + rings(3) + '<b class="ck-a-coin" style="--i:0">₹</b><b class="ck-a-coin" style="--i:1">₹</b></div></div>';
+      '<div class="ck-a-sculpture ck-a-campus">' + rings(3) + '<span class="ck-a-coin rupee-mark" style="--i:0"></span><span class="ck-a-coin rupee-mark" style="--i:1"></span></div></div>';
     stage.innerHTML = '<div class="ck-a-aurora"><i class="ck-a-orb ck-a-orb-one"></i><i class="ck-a-orb ck-a-orb-two"></i></div>' +
       '<div class="ck-a-floor"><div class="ck-a-grid"></div></div><div class="ck-a-ceiling"><div class="ck-a-grid"></div></div>' +
       gutter(-1) + gutter(1) + '<div class="ck-a-center-shield"></div>';
-    body.prepend(stage);
     body.classList.add('ck-ambient-ready');
 
     const connection = navigator.connection || navigator.mozConnection || navigator.webkitConnection;
